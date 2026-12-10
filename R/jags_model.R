@@ -253,6 +253,19 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   bridge_sampler(bridge_model, draws = draws, ...)
 }
 
+.jags_r2jags_draws <- function(fit) {
+  # R2jags' as.mcmc method drops the parameter dimension (and its name)
+  # when just one parameter was monitored. Its stored array retains both.
+  out <- fit[["BUGSoutput"]]
+  array <- out[["sims.array"]]
+  chains <- lapply(seq_len(dim(array)[2L]), function(i) {
+    x <- matrix(array[, i, , drop = FALSE], nrow = dim(array)[1L],
+                dimnames = dimnames(array)[c(1L, 3L)])
+    coda::mcmc(x, start = out$n.burnin + out$n.thin, thin = out$n.thin)
+  })
+  coda::mcmc.list(chains)
+}
+
 #' @export
 print.bridge_exact <- function(x, ...) {
   cat("Log marginal likelihood (exact): ", format(x$logml), "\n", sep = "")
