@@ -24,8 +24,8 @@ jobs:
           extra-packages: |
             testthat
             R2jags
-            cran::rjags?source&nocache
-            cran::runjags?source&nocache
+            rjags
+            runjags
 
       - name: Verify the JAGS runtime
         shell: Rscript {0}

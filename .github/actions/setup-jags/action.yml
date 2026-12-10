@@ -48,10 +48,11 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
-        $installer = Join-Path $env:RUNNER_TEMP 'JAGS-5.0.2-x86_64.exe'
-        curl.exe -fsSL --retry 3 -o $installer https://github.com/r-windows/JAGS/releases/download/installers/JAGS-5.0.2-x86_64.exe
+        # Use the JAGS release built for Rtools45, matching the CRAN rjags binary.
+        $installer = Join-Path $env:RUNNER_TEMP 'JAGS-5.0.2.exe'
+        curl.exe -fsSL --retry 3 -o $installer https://downloads.sourceforge.net/project/mcmc-jags/JAGS/5.x/Windows/Rtools45/JAGS-5.0.2.exe
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        if ((Get-FileHash $installer).Hash -ne 'c3ba01821015db85d8143f313546b90a89c420ccd936f9a1a2cce7a784d282a3') { throw 'JAGS installer checksum mismatch' }
+        if ((Get-FileHash $installer).Hash -ne '5d95d3063d81a754031a05a03dab97d56b7ec553c03f0993f3be3ea7830d825f') { throw 'JAGS installer checksum mismatch' }
         $process = Start-Process $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
         if ($process.ExitCode) { exit $process.ExitCode }
         "JAGS_ROOT=C:/progra~1/JAGS/JAGS-5.0.2" >> $env:GITHUB_ENV
