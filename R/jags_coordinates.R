@@ -1,3 +1,21 @@
+# All nonnegative count vectors of length k with the specified total, starting
+# with the total in the first category. The caller has checked the state cap.
+.jags_count_compositions <- function(total, k, n) {
+  states <- matrix(0, n, k)
+  x <- numeric(k)
+  x[1L] <- total
+  for (i in seq_len(n)) {
+    states[i, ] <- x
+    if (i == n) break
+    j <- max(which(x[-k] > 0))
+    carry <- x[k]
+    x[k] <- 0
+    x[j] <- x[j] - 1
+    x[j + 1L] <- carry + 1
+  }
+  states
+}
+
 # The native evaluator takes unobserved scalar cells in graph order, including
 # redundant cells of structured nodes. The bridge takes independent real
 # coordinates. Keep the two layouts separate and apply the Jacobian here.
@@ -34,6 +52,7 @@
   specified <- character()
   covers <- list(lower = lower, upper = upper)
   state_count <- 1
+  min_dimension <- max_dimension <- 0
   for (node in nodes) {
     free <- which(!node$observed)
     if (!length(free)) next
@@ -43,47 +62,91 @@
       aliases[[at[j]]] <- unique(c(labels[j], node$aliases[[free[j]]]))
     }
     if (node$discrete) {
-      if (length(node$labels) != 1L) {
-        .jags_stop("Discrete node ", node$name, " requires an explicit marginalized model.")
+      multinomial <- node$dist %in% c("dmulti", "dmultinom")
+      if (length(node$labels) > 1L && !multinomial && !node$full_rank) {
+        .jags_stop("Unknown discrete geometry for ", node$name, ". Supply a marginalized model.")
       }
-      key <- intersect(unique(c(node$name, labels, aliases[[at]])), names(discrete))
-      if (length(key) > 1L) .jags_stop("Multiple discrete specifications for ", node$name, ".")
-      if (length(key)) {
-        values <- discrete[[key]]
-        if (!is.numeric(values) || !length(values) || any(!is.finite(values)) ||
-            any(abs(values) >= 2^53) || any(values != floor(values)) || anyDuplicated(values)) {
-          .jags_stop("Supply distinct, exactly representable integers for ", node$name, ".")
+      fixed_count <- multinomial && node$fixed_support
+      if (fixed_count) {
+        # The maximum over ALL cells is the fixed size. A single cell can
+        # report zero support at the initial probabilities and acquire mass
+        # at another state. Observed counts stay fixed in every completion.
+        remaining <- max(node$upper) - sum(node$value[node$observed])
+        if (!is.finite(remaining) || remaining < 0 || remaining != floor(remaining) || remaining >= 2^53) {
+          .jags_stop("Invalid remaining multinomial count for ", node$name, ".")
         }
-        values <- sort(as.double(values))
-        if (any(diff(values) != 1)) .jags_stop("Supply a contiguous state cover for ", node$name, ".")
-        if (!all(is.finite(c(node$lower, node$upper))) ||
-            ceiling(node$lower) < values[1] || floor(node$upper) > values[length(values)]) {
-          .jags_stop("The discrete cover omits states of ", node$name, ".")
-        }
-        specified <- c(specified, key)
-        covers$lower[at] <- values[1]
-        covers$upper[at] <- values[length(values)]
-        lo <- values[1]
-        hi <- values[length(values)]
-      } else {
-        if (!node$fixed_support || !all(is.finite(c(node$lower, node$upper)))) {
-          .jags_stop("Node ", node$name, " needs an exhaustive finite discrete cover or a marginalized model.")
-        }
-        lo <- ceiling(node$lower)
-        hi <- floor(node$upper)
       }
-      n <- hi - lo + 1
-      if (n < 1 || max(abs(c(lo, hi))) >= 2^53 || n > floor(max_states / state_count)) {
-        .jags_stop("Cannot enumerate the discrete support of ", node$name, " within max_states.")
+      for (j in seq_along(free)) {
+        cell <- at[j]
+        name <- labels[j]
+        lo <- ceiling(node$lower[free[j]])
+        hi <- floor(node$upper[free[j]])
+        if (fixed_count) {
+          lo <- if (length(free) == 1L) remaining else 0
+          hi <- remaining
+        }
+        keys <- aliases[[cell]]
+        if (length(node$labels) == 1L) keys <- c(keys, node$name)
+        key <- intersect(keys, names(discrete))
+        if (length(key) > 1L) .jags_stop("Multiple discrete specifications for ", name, ".")
+        if (length(key)) {
+          values <- discrete[[key]]
+          if (!is.numeric(values) || !length(values) || any(!is.finite(values)) ||
+              any(abs(values) >= 2^53) || any(values != floor(values)) || anyDuplicated(values)) {
+            .jags_stop("Supply distinct, exactly representable integers for ", name, ".")
+          }
+          values <- sort(as.double(values))
+          if (any(diff(values) != 1)) .jags_stop("Supply a contiguous state cover for ", name, ".")
+          if (!all(is.finite(c(lo, hi))) || lo < values[1] || hi > values[length(values)]) {
+            .jags_stop("The discrete cover omits states of ", name, ".")
+          }
+          specified <- c(specified, key)
+          # Fixed-size compositions below already exhaust all feasible counts.
+          # Recheck covers for other laws at the proposed parent values.
+          if (!fixed_count) {
+            covers$lower[cell] <- lo <- values[1]
+            covers$upper[cell] <- hi <- values[length(values)]
+          }
+        } else if (!node$fixed_support || !all(is.finite(c(lo, hi)))) {
+          .jags_stop("Node ", name, " needs an exhaustive finite discrete cover or a marginalized model.")
+        }
+        if (!fixed_count) {
+          n <- hi - lo + 1
+          if (n < 1 || max(abs(c(lo, hi))) >= 2^53 || n > floor(max_states / state_count)) {
+            .jags_stop("Cannot enumerate the discrete support of ", name, " within max_states.")
+          }
+          state_count <- state_count * n
+          domains[[length(domains) + 1L]] <- matrix(seq(lo, hi), ncol = 1L)
+        }
       }
-      state_count <- state_count * n
-      domains[[length(domains) + 1L]] <- seq(lo, hi)
+      if (fixed_count) {
+        ways <- round(choose(remaining + length(free) - 1, length(free) - 1))
+        if (!is.finite(ways) || ways > floor(max_states / state_count)) {
+          .jags_stop("Cannot enumerate the discrete support of ", node$name, " within max_states.")
+        }
+        state_count <- state_count * ways
+        domains[[length(domains) + 1L]] <- .jags_count_compositions(remaining, length(free), ways)
+      }
       discrete_indices <- c(discrete_indices, at)
       next
     }
-    if (!is.null(transform)) next
+    if (!is.null(transform)) {
+      # For known geometry, the number of real coordinates is intrinsic to
+      # the block and cannot be changed by a custom parameterization.
+      rank <- if (node$full_rank) {
+        length(free)
+      } else if (node$dist %in% c("ddirch", "ddirich") &&
+                 (node$fixed_support || isTRUE(node$fixed_face))) {
+        max(0, sum(node$upper[free] > 0) - 1)
+      } else if (node$dist == "dwish" && !any(node$observed)) {
+        node$dim[1] * (as.double(node$dim[1]) + 1) / 2
+      }
+      if (!is.null(rank)) min_dimension <- min_dimension + rank
+      max_dimension <- max_dimension + if (is.null(rank)) length(free) else rank
+      next
+    }
     if (node$dist %in% c("ddirch", "ddirich")) {
-      if (!node$fixed_support && !isTRUE(node$shape_fixed)) {
+      if (!node$fixed_support && !isTRUE(node$fixed_face)) {
         .jags_stop("Cannot establish a fixed simplex face for ", node$name, ". Supply a transform.")
       }
       active <- which(!node$observed & node$upper > 0)
@@ -125,9 +188,11 @@
   }
   unknown <- setdiff(names(discrete), specified)
   if (length(unknown)) .jags_stop("Unknown discrete node ", unknown[1], ".")
-  covers <- if (length(specified)) covers else NULL
+  covers <- if (any(!is.na(covers$lower))) covers else NULL
   states <- if (length(domains)) {
-    as.matrix(do.call(expand.grid, c(domains, list(KEEP.OUT.ATTRS = FALSE))))
+    rows <- lapply(domains, function(x) seq_len(nrow(x)))
+    combinations <- do.call(expand.grid, c(rows, list(KEEP.OUT.ATTRS = FALSE)))
+    do.call(cbind, Map(function(x, i) x[i, , drop = FALSE], domains, combinations))
   } else matrix(numeric(), 1L, 0L)
 
   real <- which(real_cells)
@@ -184,6 +249,11 @@
           (ncol(z) > 0L && (is.null(colnames(z)) || anyNA(colnames(z)) ||
                              any(!nzchar(colnames(z))) || anyDuplicated(colnames(z))))) {
         .jags_stop("transform$forward must return a finite named real matrix with one row per draw.")
+      }
+      if (ncol(z) < min_dimension || ncol(z) > max_dimension) {
+        .jags_stop("Custom bridge dimension ", ncol(z),
+                   " is incompatible with the model's continuous coordinates (",
+                   min_dimension, " to ", max_dimension, ").")
       }
       names_out <- as.character(colnames(z))
       if (!is.null(z_names) && !identical(z_names, names_out)) .jags_stop("Inconsistent transform column names.")

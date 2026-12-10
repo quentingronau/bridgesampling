@@ -3,6 +3,7 @@
 #include <Console.h>
 #include <graph/AggNode.h>
 #include <graph/DeterministicNode.h>
+#include <graph/LinkNode.h>
 #include <graph/StochasticNode.h>
 #include <matrix/lapack.h>
 #include <model/BUGSModel.h>
@@ -25,6 +26,38 @@ namespace {
 using namespace jags;
 using std::string;
 using std::vector;
+
+// A Dirichlet face depends only on which shapes are identically zero.
+// Inspect the source of each shape, including slices and repeated aliases.
+bool fixed_dirichlet_face(const StochasticNode *p) {
+    const Node *shape = p->parents().at(0);
+    for (unsigned long j = 0; j < p->length(); ++j) {
+        const Node *source = shape;
+        unsigned long at = j;
+        if (const AggNode *a = dynamic_cast<const AggNode *>(shape)) {
+            source = a->parents().at(j);
+            at = a->offsets().at(j);
+        }
+        if (source->isFixed() || source->isObserved(at)) continue;
+        // exp of a finite primitive coordinate is strictly positive.
+        const LinkNode *link = dynamic_cast<const LinkNode *>(source);
+        if (!(link && link->linkName() == "log" && link->parents().at(0)->isStochastic())) {
+            const StochasticNode *s = dynamic_cast<const StochasticNode *>(source);
+            if (!s || s->length() != 1 || !isSupportFixed(s)) return false;
+            // These scalar laws have densities with no atom at zero, even
+            // when zero is the declared lower endpoint (including truncation).
+            static const std::set<string> continuous = {"dgamma", "dlnorm", "dexp", "dchisqr",
+                "dweib", "df", "dbeta", "dnorm", "dt", "dunif"};
+            if (!continuous.count(s->distribution()->name())) return false;
+            double lo, hi;
+            s->support(&lo, &hi, 1, 0);
+            if (!(lo >= 0 && hi > lo)) return false;
+        }
+        if (!(source->value(0)[at] > 0) || !R_FINITE(source->value(0)[at]))
+            throw std::runtime_error("Initialize the Dirichlet concentration inside its positive support");
+    }
+    return true;
+}
 
 struct Block {
     StochasticNode *node;
@@ -205,7 +238,7 @@ SEXP named_list(const vector<string> &names) {
 
 SEXP describe(const Block &b) {
     SEXP out = PROTECT(named_list({"name","dist","labels","aliases","dim","observed",
-                                   "value","lower","upper","fixed_support","full_rank","discrete"}));
+                                   "value","lower","upper","fixed_support","full_rank","discrete","fixed_face"}));
     SET_VECTOR_ELT(out, 0, Rf_mkString(b.name.c_str()));
     SET_VECTOR_ELT(out, 1, Rf_mkString(b.dist.c_str()));
     SEXP labels = PROTECT(Rf_allocVector(STRSXP, b.node->length()));
@@ -234,6 +267,8 @@ SEXP describe(const Block &b) {
     SET_VECTOR_ELT(out, 9, Rf_ScalarLogical(b.fixed_support));
     SET_VECTOR_ELT(out, 10, Rf_ScalarLogical(b.node->distribution()->fullRank()));
     SET_VECTOR_ELT(out, 11, Rf_ScalarLogical(b.discrete));
+    SET_VECTOR_ELT(out, 12, Rf_ScalarLogical(b.dist == "ddirch"
+        ? b.fixed_support || fixed_dirichlet_face(b.node) : NA_LOGICAL));
     UNPROTECT(5);
     return out;
 }
@@ -284,7 +319,10 @@ double score(Plan &p, const double *values, const double *lo, const double *hi) 
         }
         if (s.block >= 0) {
             Block &b = p.blocks[s.block];
-            if (!b.fixed_support) {
+            // JAGS treats the multinomial size as fixing the support, while
+            // a category with zero probability has upper bound zero at this
+            // particular parent state. Refresh it before testing a proposal.
+            if (!b.fixed_support || b.dist == "dmulti") {
                 b.node->support(b.lower.data(), b.upper.data(), b.node->length(), 0);
                 for (size_t j = 0; j < b.structural_zero.size(); ++j)
                     if (b.structural_zero[j] != (b.upper[j] == 0))

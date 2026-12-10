@@ -40,8 +40,9 @@ same evidence. For example, an equivalent model can integrate out Gaussian
 random effects exactly and use only draws of the remaining parameters.}
 
 \item{discrete}{Optional named list of contiguous integer vectors covering
-the complete support of individual scalar discrete nodes. Fixed finite
-supports are inferred. Parent-dependent supports require an explicit cover,
+the complete support of individual discrete cells. Fixed finite scalar
+supports are inferred. Fixed-size multinomial counts are summed over the
+allocations with their declared total. Parent-dependent supports require an explicit cover,
 checked at the proposed parent values. Infinite supports require an
 analytically marginalized model or a different evaluator.}
 
@@ -117,9 +118,10 @@ requires an explicit mapping or an equivalent evaluator model. The adapter
 cannot infer corrections for arbitrary constants in a likelihood trick or
 certify the normalization of a user-defined JAGS distribution.
 
-Fits from R2jags and runjags can supply both the model and draws. When a
-wrapper did not retain a compiled model, supply an equivalent
-\code{bridge_model} or use its existing \code{log_posterior} interface.
+Fits from R2jags and runjags can supply both the model and draws. For a
+runjags fit produced in another process, its saved model and data can be
+recompiled. A fit with a BUGS data-generation block needs a retained model
+or an explicit \code{bridge_model} with the original realized data.
 
 The optional native adapter requires JAGS 5 and rjags 5-5 or later. Unless
 the distributor includes a matching adapter, its first use requires the

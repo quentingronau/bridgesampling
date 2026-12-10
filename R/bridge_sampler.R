@@ -822,7 +822,7 @@ bridge_sampler.runjags <- function(
     if (!is.null(data) || !is.null(rcppFile)) {
       .jags_stop("The automatic JAGS evaluator uses the data and code of the fitted model.")
     }
-    return(.jags_wrapper_bridge(samples[["method.options"]][["rjags"]],
+    return(.jags_wrapper_bridge(.jags_runjags_model(samples, packages),
       coda::as.mcmc.list(samples), ..., repetitions = repetitions, method = method,
       cores = cores, use_neff = use_neff, packages = packages, varlist = varlist,
       envir = envir, maxiter = maxiter, silent = silent, verbose = verbose))

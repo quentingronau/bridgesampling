@@ -113,8 +113,9 @@ jags_log_posterior <- function(model) {
 #' same evidence. For example, an equivalent model can integrate out Gaussian
 #' random effects exactly and use only draws of the remaining parameters.
 #' @param discrete Optional named list of contiguous integer vectors covering
-#' the complete support of individual scalar discrete nodes. Fixed finite
-#' supports are inferred. Parent-dependent supports require an explicit cover,
+#' the complete support of individual discrete cells. Fixed finite scalar
+#' supports are inferred. Fixed-size multinomial counts are summed over the
+#' allocations with their declared total. Parent-dependent supports require an explicit cover,
 #' checked at the proposed parent values. Infinite supports require an
 #' analytically marginalized model or a different evaluator.
 #' @param max_states Maximum number of joint discrete configurations to sum
@@ -135,9 +136,10 @@ jags_log_posterior <- function(model) {
 #' cannot infer corrections for arbitrary constants in a likelihood trick or
 #' certify the normalization of a user-defined JAGS distribution.
 #'
-#' Fits from R2jags and runjags can supply both the model and draws. When a
-#' wrapper did not retain a compiled model, supply an equivalent
-#' \code{bridge_model} or use its existing \code{log_posterior} interface.
+#' Fits from R2jags and runjags can supply both the model and draws. For a
+#' runjags fit produced in another process, its saved model and data can be
+#' recompiled. A fit with a BUGS data-generation block needs a retained model
+#' or an explicit \code{bridge_model} with the original realized data.
 #'
 #' The optional native adapter requires JAGS 5 and rjags 5-5 or later. Unless
 #' the distributor includes a matching adapter, its first use requires the
@@ -251,6 +253,33 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
     .jags_stop("The fit has no compiled JAGS model. Supply bridge_model or a log_posterior callback.")
   }
   bridge_sampler(bridge_model, draws = draws, ...)
+}
+
+.jags_runjags_model <- function(fit, packages) {
+  live <- fit[["method.options"]][["rjags"]]
+  if (inherits(live, "jags")) return(live)
+  code <- paste(as.character(fit[["model"]]), collapse = "\n")
+  code <- gsub("(?s:/\\*.*?\\*/)|#[^\n]*", " ", code, perl = TRUE)
+  if (grepl("\\bdata\\s*\\{", code, perl = TRUE)) {
+    .jags_stop("This runjags fit did not retain its compiled data-generation block. ",
+               "Supply bridge_model with the original realized data.")
+  }
+  # runjags' conversion can unload modules and change global factory settings.
+  # Apply such instructions in an isolated R session.
+  settings <- unlist(c(fit[["modules"]], fit[["factories"]]), use.names = FALSE)
+  if (!any(nzchar(as.character(settings)))) {
+    return(runjags::as.jags(fit, adapt = 0, quiet = TRUE))
+  }
+  worker <- parallel::makePSOCKcluster(1L)
+  on.exit(parallel::stopCluster(worker))
+  parallel::clusterCall(worker, .libPaths, .libPaths())
+  spec <- parallel::clusterCall(worker, .jags_runjags_spec, fit, packages)[[1L]]
+  .jags_private_model(spec)
+}
+
+.jags_runjags_spec <- function(fit, packages) {
+  for (p in packages) loadNamespace(p)
+  .jags_model_spec(runjags::as.jags(fit, adapt = 0, quiet = TRUE))
 }
 
 .jags_r2jags_draws <- function(fit) {

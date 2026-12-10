@@ -33,6 +33,7 @@ test_that("JAGS scores all factors and restores the fitted chains", {
   iteration <- model$iter()
   score <- jags_log_posterior(model)
   expect_false(is.null(attr(score, "nodes")))
+  expect_true("replicate" %in% attr(score, "excluded"))
   point <- c(b = 0.8, mu = -0.5)
   reference <- dnorm(-0.5, 0, 2, log = TRUE) +
     dnorm(0.8, -0.5, 1, log = TRUE) - pnorm(-0.5, log.p = TRUE) +
@@ -130,6 +131,12 @@ test_that("runjags fits supply their model and monitored draws", {
                            summarise = FALSE, silent.jags = TRUE)
   estimate <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+  # File-based runjags methods carry the model, data and chain states with no
+  # live rjags pointer. Exercise that same public input after dropping the handle.
+  fit$method.options$rjags <- NULL
+  set.seed(87)
+  rebuilt <- bridge_sampler(fit, silent = TRUE)
+  expect_lt(abs(rebuilt$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
 })
 
 test_that("a collapsed density uses the retained coordinates of multiple chains", {
@@ -147,6 +154,14 @@ test_that("a collapsed density uses the retained coordinates of multiple chains"
   exact <- dnorm(observed$y, 0, sqrt(3), log = TRUE)
   # Here the collapsed posterior is Gaussian, precisely the proposal family.
   expect_lt(abs(estimate$logml - exact), 0.03)
+  different <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 0.5) }",
+                                list(y = 3))
+  expect_error(bridge_sampler(fitted, draws, bridge_model = different), "observed data")
+  set.seed(120)
+  warped <- bridge_sampler(fitted, draws, bridge_model = collapsed, method = "warp3",
+                           repetitions = 2L, silent = TRUE)
+  expect_s3_class(warped, "bridge_list")
+  expect_lt(max(abs(warped$logml - exact)), 0.03)
 
   transform <- list(
     forward = function(x) cbind(doubled = 2 * x[, "mu"]),
@@ -214,4 +229,100 @@ test_that("finite discrete coordinates are summed with their prior masses", {
                               silent = TRUE))
   expect_error(bridge_sampler(discrete_model, indicators, discrete = list(z = 0L),
                               silent = TRUE))
+})
+
+test_that("latent multinomial counts are summed over the feasible compositions", {
+  dat <- list(p = c(.2, .5, .3), n = 6L, q = .7, seen = 2L)
+  model <- jags_test_model("model {
+    x[1:3] ~ dmulti(p[], n)
+    seen ~ dbin(q, x[1])
+  }", dat)
+  # 28 compositions, versus 343 combinations of the marginal ranges.
+  ans <- bridge_sampler(model, discrete = list("x[2]" = 0:6), max_states = 28L)
+  expect_equal(ans$logml, dbinom(dat$seen, dat$n, dat$p[1] * dat$q, log = TRUE),
+               tolerance = 1e-12)
+  expect_error(bridge_sampler(model, max_states = 27L), "max_states")
+  expect_error(bridge_sampler(model, discrete = list("x[2]" = 0:5)), "omits states")
+})
+
+test_that("finite discrete parents can change which multinomial cells have mass", {
+  model <- jags_test_model("model {
+    g ~ dbern(q)
+    p[1] <- g
+    p[2] <- 1 - g
+    x[1:2] ~ dmulti(p[], n)
+    y ~ dbin(0.6, x[1])
+  }", list(q = .3, n = 3L, y = 0L))
+  expected <- log(.7 + .3 * dbinom(0, 3, .6))
+  expect_equal(bridge_sampler(model, max_states = 8L)$logml, expected, tolerance = 1e-12)
+})
+
+test_that("an observed count stays fixed when summing a multinomial block", {
+  # JAGS 5.0.2 cannot compile a partly observed dmulti node. Exercise the
+  # coordinate contract for that mask against its normalized joint mass.
+  p <- c(.25, .6, .15)
+  labels <- paste0("x[", 1:3, "]")
+  node <- list(name = "x", dist = "dmulti", labels = labels, aliases = as.list(labels),
+               observed = c(TRUE, FALSE, FALSE), value = c(2, 1, 2), discrete = TRUE,
+               lower = numeric(3), upper = rep(5, 3), fixed_support = TRUE)
+  plan <- bridgesampling:::.jags_coordinates(list(node), list("x[2]" = 0:3), max_states = 4L)
+  expected <- dbinom(2, 5, p[1], log = TRUE)
+  ans <- plan$score(numeric(), function(x) dmultinom(c(2, x), prob = p, log = TRUE))
+  expect_equal(ans, expected, tolerance = 1e-12)
+  # The same partially observed law has this exact JAGS factorization.
+  # 'seen' is a thinning of the first remaining count.
+  model <- jags_test_model("model {
+    x1 ~ dbin(p1, 5)
+    remaining[1:2] ~ dmulti(p23[], 5 - x1)
+    seen ~ dbin(q, remaining[1])
+  }", list(x1 = 2L, p1 = p[1], p23 = p[2:3], q = .7, seen = 1L))
+  expected <- expected + dbinom(1, 3, .7 * p[2] / sum(p[2:3]), log = TRUE)
+  expect_equal(bridge_sampler(model, max_states = 4L)$logml, expected, tolerance = 1e-12)
+})
+
+test_that("custom charts preserve the dimension of full-rank continuous nodes", {
+  named <- c("a", "b")
+  nodes <- list(list(name = "ab", labels = named, aliases = as.list(named), dist = "dmnorm",
+                     observed = c(FALSE, FALSE), discrete = FALSE, full_rank = TRUE))
+  draws <- matrix(0, 4L, 0L)
+  for (p in 0:1) {
+    transform <- list(forward = function(x) matrix(0, nrow(x), p,
+                          dimnames = list(NULL, if (p) "one" else NULL)),
+                      inverse = function(z) c(a = 0, b = 0), log_jacobian = function(z) 0)
+    plan <- bridgesampling:::.jags_coordinates(nodes, NULL, 1L, transform)
+    expect_error(plan$forward(draws), "dimension")
+  }
+})
+
+test_that("a positive hierarchical concentration preserves the Dirichlet face", {
+  for (first in c("a", "0")) {
+    code <- paste0("model {
+      a ~ dgamma(2, 1)
+      alpha[1] <- ", first, "
+      alpha[2] <- a
+      alpha[3] <- a
+      p[1:3] ~ ddirch(alpha[])
+      y ~ dcat(p[])
+    }")
+    model <- jags_test_model(code, list(y = 2L))
+    nodes <- attr(jags_log_posterior(model), "nodes")
+    simplex <- Filter(function(x) x$dist == "ddirch", nodes)[[1L]]
+    expect_false(simplex$fixed_support)
+    expect_true(simplex$fixed_face)
+    draws <- rjags::coda.samples(model, c("a", "p"), n.iter = 4000L)
+    set.seed(319)
+    estimate <- bridge_sampler(model, draws, silent = TRUE)
+    # Each active category is equally probable at every concentration.
+    expect_lt(abs(estimate$logml + log(if (first == "0") 2 else 3)), .08)
+  }
+  variable <- jags_test_model("model {
+    gate ~ dbern(.5)
+    alpha[1] <- gate
+    alpha[2] <- 1
+    p[1:2] ~ ddirch(alpha[])
+    y ~ dcat(p[])
+  }", list(y = 2L))
+  nodes <- attr(jags_log_posterior(variable), "nodes")
+  expect_false(Filter(function(x) x$dist == "ddirch", nodes)[[1L]]$fixed_face)
+  expect_error(bridgesampling:::.jags_coordinates(nodes, NULL, 16L), "fixed simplex face")
 })
