@@ -35,15 +35,13 @@
 
   # get mean & covariance matrix and generate samples from proposal
   m <- apply(samples_4_fit, 2, mean)
-  V_tmp <- cov(samples_4_fit)
-  V <- as.matrix(nearPD(V_tmp)$mat) # make sure that V is positive-definite
+  V <- .bridge_proposal_cov(samples_4_fit, log_posterior)
   L <- t(chol(V))
 
   # sample from multivariate normal distribution and evaluate for posterior samples and generated samples
+  center <- matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE)
   q12 <- dmvnorm(
-    (samples_4_iter -
-      matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE)) %*%
-      t(solve(L)),
+    (samples_4_iter - center) %*% t(solve(L)),
     sigma = diag(ncol(samples_4_fit)),
     log = TRUE
   )
@@ -61,280 +59,22 @@
 
   e <- as.brob(exp(1))
 
-  # evaluate log of likelihood times prior for posterior samples and generated samples
-  q21 <- vector(mode = "list", length = repetitions)
-  if (cores == 1) {
-    q11a <- apply(
-      .invTransform2Real(samples_4_iter, lb, ub, param_types),
-      1, log_posterior, data = data, ...
-    )
-    .check_posterior_scores(q11a, log_posterior)
-    q11 <- log(
-      e^(q11a +
-        .logJacobian(samples_4_iter, transTypes, lb, ub)) +
-        e^(apply(
-          .invTransform2Real(
-            matrix(2 * m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-              samples_4_iter,
-            lb,
-            ub,
-            param_types
-          ),
-          1,
-          log_posterior,
-          data = data,
-          ...
-        ) +
-          .logJacobian(
-            matrix(2 * m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-              samples_4_iter,
-            transTypes,
-            lb,
-            ub
-          ))
-    )
-    for (i in seq_len(repetitions)) {
-      q21[[i]] <- log(
-        e^(apply(
-          .invTransform2Real(
-            matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-              gen_samples[[i]] %*% t(L),
-            lb,
-            ub,
-            param_types
-          ),
-          1,
-          log_posterior,
-          data = data,
-          ...
-        ) +
-          .logJacobian(
-            matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-              gen_samples[[i]] %*% t(L),
-            transTypes,
-            lb,
-            ub
-          )) +
-          e^(apply(
-            .invTransform2Real(
-              matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) +
-                gen_samples[[i]] %*% t(L),
-              lb,
-              ub,
-              param_types
-            ),
-            1,
-            log_posterior,
-            data = data,
-            ...
-          ) +
-            .logJacobian(
-              matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) +
-                gen_samples[[i]] %*% t(L),
-              transTypes,
-              lb,
-              ub
-            ))
-      )
-    }
-  } else if (cores > 1) {
-    if (.Platform$OS.type == "unix") {
-      split1a <- .split_matrix(
-        matrix = .invTransform2Real(samples_4_iter, lb, ub, param_types),
-        cores = cores
-      )
-      split1b <- .split_matrix(
-        matrix = .invTransform2Real(
-          matrix(2 * m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-            samples_4_iter,
-          lb,
-          ub,
-          param_types
-        ),
-        cores = cores
-      )
-      q11a <- parallel::mclapply(
-        split1a,
-        FUN = function(x) apply(x, 1, log_posterior, data = data, ...),
-        mc.preschedule = FALSE,
-        mc.cores = cores
-      )
-      q11b <- parallel::mclapply(
-        split1b,
-        FUN = function(x) apply(x, 1, log_posterior, data = data, ...),
-        mc.preschedule = FALSE,
-        mc.cores = cores
-      )
-      .check_posterior_scores(unlist(q11a), log_posterior)
-      q11 <- log(
-        e^(unlist(q11a) + .logJacobian(samples_4_iter, transTypes, lb, ub)) +
-          e^(unlist(q11b) +
-            .logJacobian(
-              matrix(2 * m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-                samples_4_iter,
-              transTypes,
-              lb,
-              ub
-            ))
-      )
+  evaluator <- .bridge_evaluator(
+    log_posterior, ..., data = data, lb = lb, ub = ub, transTypes = transTypes,
+    param_types = param_types, cores = cores, packages = packages,
+    varlist = varlist, envir = envir, rcppFile = rcppFile
+  )
+  on.exit(evaluator$close(), add = TRUE)
+  q11a <- evaluator$evaluate(samples_4_iter, fit = samples_4_fit)
+  q11b <- evaluator$evaluate(2 * center - samples_4_iter)
+  q11 <- log(e^q11a + e^q11b)
+  q21 <- lapply(gen_samples, function(draws) {
+    delta <- draws %*% t(L)
+    left <- evaluator$evaluate(center - delta)
+    right <- evaluator$evaluate(center + delta)
+    log(e^left + e^right)
+  })
 
-      for (i in seq_len(repetitions)) {
-        tmp_mat2 <- gen_samples[[i]] %*% t(L)
-        split2a <- .split_matrix(
-          matrix = .invTransform2Real(
-            matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) - tmp_mat2,
-            lb,
-            ub,
-            param_types
-          ),
-          cores = cores
-        )
-        split2b <- .split_matrix(
-          matrix = .invTransform2Real(
-            matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) + tmp_mat2,
-            lb,
-            ub,
-            param_types
-          ),
-          cores = cores
-        )
-        q21a <- parallel::mclapply(
-          split2a,
-          FUN = function(x) apply(x, 1, log_posterior, data = data, ...),
-          mc.preschedule = FALSE,
-          mc.cores = cores
-        )
-        q21b <- parallel::mclapply(
-          split2b,
-          FUN = function(x) apply(x, 1, log_posterior, data = data, ...),
-          mc.preschedule = FALSE,
-          mc.cores = cores
-        )
-        q21[[i]] <- log(
-          e^(unlist(q21a) +
-            .logJacobian(
-              matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-                tmp_mat2,
-              transTypes,
-              lb,
-              ub
-            )) +
-            e^(unlist(q21b) +
-              .logJacobian(
-                matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) +
-                  tmp_mat2,
-                transTypes,
-                lb,
-                ub
-              ))
-        )
-      }
-    } else {
-      cl <- parallel::makeCluster(cores, useXDR = FALSE)
-      on.exit(parallel::stopCluster(cl), add = TRUE)
-      sapply(packages, function(x) {
-        parallel::clusterCall(
-          cl = cl,
-          "require",
-          package = x,
-          character.only = TRUE
-        )
-      })
-
-      parallel::clusterExport(cl = cl, varlist = varlist, envir = envir)
-
-      if (!is.null(rcppFile)) {
-        parallel::clusterExport(
-          cl = cl,
-          varlist = "rcppFile",
-          envir = parent.frame()
-        )
-        parallel::clusterCall(
-          cl = cl,
-          "require",
-          package = "Rcpp",
-          character.only = TRUE
-        )
-        parallel::clusterEvalQ(cl = cl, Rcpp::sourceCpp(file = rcppFile))
-      } else if (is.character(log_posterior)) {
-        parallel::clusterExport(cl = cl, varlist = log_posterior, envir = envir)
-      }
-
-      q11a <- parallel::parRapply(
-        cl = cl, x = .invTransform2Real(samples_4_iter, lb, ub, param_types),
-        log_posterior, data = data, ...
-      )
-      .check_posterior_scores(q11a, log_posterior)
-      q11 <- log(
-        e^(q11a +
-          .logJacobian(samples_4_iter, transTypes, lb, ub)) +
-          e^(parallel::parRapply(
-            cl = cl,
-            x = .invTransform2Real(
-              matrix(2 * m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-                samples_4_iter,
-              lb,
-              ub,
-              param_types
-            ),
-            log_posterior,
-            data = data,
-            ...
-          ) +
-            .logJacobian(
-              matrix(2 * m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-                samples_4_iter,
-              transTypes,
-              lb,
-              ub
-            ))
-      )
-      for (i in seq_len(repetitions)) {
-        q21[[i]] <- log(
-          e^(parallel::parRapply(
-            cl = cl,
-            x = .invTransform2Real(
-              matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-                gen_samples[[i]] %*% t(L),
-              lb,
-              ub,
-              param_types
-            ),
-            log_posterior,
-            data = data,
-            ...
-          ) +
-            .logJacobian(
-              matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) -
-                gen_samples[[i]] %*% t(L),
-              transTypes,
-              lb,
-              ub
-            )) +
-            e^(parallel::parRapply(
-              cl = cl,
-              x = .invTransform2Real(
-                matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) +
-                  gen_samples[[i]] %*% t(L),
-                lb,
-                ub,
-                param_types
-              ),
-              log_posterior,
-              data = data,
-              ...
-            ) +
-              .logJacobian(
-                matrix(m, nrow = n_post, ncol = length(m), byrow = TRUE) +
-                  gen_samples[[i]] %*% t(L),
-                transTypes,
-                lb,
-                ub
-              ))
-        )
-      }
-    }
-  }
   if (any(is.infinite(q11))) {
     warning(
       sum(is.infinite(q11)),

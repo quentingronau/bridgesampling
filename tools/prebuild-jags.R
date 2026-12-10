@@ -8,7 +8,8 @@ if (!file.exists("inst/jags/bridge_jags.cpp") || !file.exists("R/jags_runtime.R"
 }
 source("R/jags_runtime.R", local = TRUE)
 .jags_stop <- function(...) stop(..., call. = FALSE)
-flags <- .jags_flags()
+invisible(.jags_version())
+flags <- rjags::pkg.compile.flags("ALL")
 source_file <- "inst/jags/bridge_jags.cpp"
 abi <- .jags_abi(source_file, flags)
 built <- .jags_build_dll(source_file, flags)

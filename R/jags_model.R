@@ -5,6 +5,14 @@
 
 .jags_session <- new.env(parent = emptyenv())
 
+.jags_valid_names <- function(x) {
+  !anyNA(x) && all(nzchar(x)) && !anyDuplicated(x)
+}
+
+.jags_node_layout <- function(nodes) {
+  lapply(nodes, "[", c("dist", "dim", "labels", "observed", "discrete", "full_rank"))
+}
+
 # The closure carries the graph recipe across fork, serialization and PSOCK.
 # Only the process that built a pointer may use it. A deserialized copy of
 # the session environment is distinguishable even within the same process.
@@ -12,7 +20,7 @@
   force(spec)
   force(path)
   force(covers)
-  nodes <- plan$nodes
+  layout <- .jags_node_layout(plan$nodes)
   ptr <- plan$ptr
   routine <- dll$score
   session <- .jags_session
@@ -28,10 +36,7 @@
       if (!identical(cache$key, key) || !identical(cache$pid, Sys.getpid())) {
         copy <- .jags_private_model(spec)
         local_plan <- .Call(local_dll$plan, copy$ptr())
-        layout <- function(nodes) lapply(nodes, function(s) {
-          s[c("dist", "dim", "labels", "observed", "discrete", "full_rank")]
-        })
-        if (!identical(layout(nodes), layout(local_plan$nodes))) {
+        if (!identical(layout, .jags_node_layout(local_plan$nodes))) {
           .jags_stop("The rebuilt JAGS model has different stochastic coordinates.")
         }
         cache <- list(key = key, pid = Sys.getpid(), ptr = local_plan$ptr)
@@ -55,7 +60,7 @@
   # text. The latter covers functions folded to constants by the compiler.
   # Preserve module load order for overlapping registrations.
   if (isTRUE(plan$modules_complete)) {
-    code <- gsub("(?s:/\\*.*?\\*/)|#[^\n]*", " ", paste(spec$code, collapse = "\n"), perl = TRUE)
+    code <- .jags_strip_comments(spec$code)
     mentioned <- vapply(plan$module_symbols, function(symbols) {
       any(vapply(symbols, grepl, logical(1), x = code, fixed = TRUE))
     }, logical(1))
@@ -89,7 +94,7 @@
 #' is with respect to the model's native measure. User-specified adjustments for
 #' likelihood tricks, weights or changes of coordinates are the caller's
 #' responsibility. Marginal likelihoods require proper, fully normalized factors.
-#' @seealso \link{bridge_sampler.jags}
+#' @seealso \link{bridge_sampler}
 #' @export
 jags_log_posterior <- function(model) {
   backend <- .jags_prepare(model)
@@ -119,13 +124,7 @@ jags_log_posterior <- function(model) {
   }
 }
 
-#' Bridge sampling with a fitted JAGS model
-#'
-#' Evaluate the fitted JAGS graph at posterior and proposal draws. The model
-#' supplies its priors, deterministic calculations, and likelihood, including
-#' distributions implemented by loaded JAGS modules.
-#'
-#' @param samples A fitted \code{rjags::jags.model()} object.
+#' @rdname bridge_sampler
 #' @param draws A named-column matrix, \code{mcmc}, or \code{mcmc.list} of
 #' posterior draws. Supply the monitored primitive coordinates needed by
 #' \code{bridge_model}, or a direct alias for each. Additional monitors may be
@@ -148,9 +147,11 @@ jags_log_posterior <- function(model) {
 #' returns the complete named vector of unobserved continuous JAGS cells.
 #' \code{log_jacobian(z)} returns the log absolute Jacobian of the inverse
 #' with respect to the independent coordinates of the natural measure.
-#' @inheritParams bridge_sampler
-#' @param ... Additional arguments are reserved.
-#' @details By default, scalar bounds, full-rank real arrays, individual
+#' @section Compiled JAGS models:
+#' The method for \code{rjags::jags.model()} evaluates the fitted graph at
+#' posterior and proposal draws using its priors, deterministic calculations
+#' and likelihood. The same density is available through \code{\link{jags_log_posterior}}.
+#' By default, scalar bounds, full-rank real arrays, individual
 #' Dirichlet simplexes and Wishart matrices have automatic coordinate mappings.
 #' A Dirichlet concentration can be stochastic when its zero components are
 #' structurally fixed, including in an ordinary mean-times-concentration model.
@@ -174,9 +175,6 @@ jags_log_posterior <- function(model) {
 #' can run \code{Rscript tools/prebuild-jags.R} before building an R binary.
 #' Worker processes must have access to the
 #' same model modules. Use \code{packages} to load package-provided modules.
-#' @return A \code{bridge} or \code{bridge_list} result. When no continuous
-#' coordinates remain, the single \code{bridge} result has method
-#' \code{"exact"} and contains the evaluated (or exactly summed) log evidence.
 #' @examples
 #' \dontrun{
 #' con <- textConnection("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }")
@@ -186,7 +184,6 @@ jags_log_posterior <- function(model) {
 #' logml(bridge_sampler(fit, draws))
 #' jags_log_posterior(fit)(c(mu = 0.1))
 #' }
-#' @name bridge_sampler.jags
 #' @export
 bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = samples,
                                 discrete = NULL, max_states = 4096L, transform = NULL,
@@ -226,9 +223,8 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   chains <- if (is.null(draws)) list(empty) else if (inherits(draws, "mcmc.list")) draws else list(draws)
   chains <- lapply(chains, function(chain) {
     x <- as.matrix(chain)
-    if (!is.numeric(x) || !nrow(x) || (ncol(x) > 0L &&
-        (is.null(colnames(x)) || anyNA(colnames(x)) || any(!nzchar(colnames(x))) ||
-         anyDuplicated(colnames(x))))) {
+    if (!is.numeric(x) || !nrow(x) || length(colnames(x)) != ncol(x) ||
+        !.jags_valid_names(colnames(x))) {
       .jags_stop("Supply numeric posterior draws with unique, nonempty column names.")
     }
     coordinates$forward(x)
@@ -237,26 +233,15 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   p <- ncol(chains[[1L]])
   if (p == 0L) {
     value <- score(numeric(), NULL)
-    return(structure(list(logml = value, method = "exact", niter = 0L),
-                     class = c("bridge_exact", "bridge")))
+    return(structure(list(logml = value, method = "exact", niter = 0L, mcse_logml = 0),
+                     class = "bridge"))
   }
   if (is.null(draws)) .jags_stop("Supply posterior draws for the continuous bridge coordinates.")
   nr <- vapply(chains, nrow, integer(1))
   if (any(nr < 4L) || any(nr != nr[1L])) {
     .jags_stop("Each chain must contain the same number of draws, at least four.")
   }
-  first <- seq_len(round(nr[1L] / 2))
-  fit <- do.call(rbind, lapply(chains, function(x) x[first, , drop = FALSE]))
-  standardized <- scale(fit)
-  if (nrow(fit) <= p || any(!is.finite(standardized)) ||
-      qr(standardized, tol = .Machine$double.eps * max(dim(fit)))$rank < p) {
-    .jags_stop("The posterior draws used to fit the bridge proposal do not span ",
-               p, " independent coordinates.")
-  }
-  # The bridge engines score the held-out draws. Only the draws used to fit
-  # the proposal need a separate support check.
-  .check_posterior_scores(apply(fit, 1L, score, data = NULL), score)
-  bounds <- stats::setNames(rep(Inf, p), colnames(fit))
+  bounds <- stats::setNames(rep(Inf, p), colnames(chains[[1L]]))
   bridge_sampler(coda::mcmc.list(lapply(chains, coda::mcmc)), log_posterior = score,
                  data = NULL, lb = -bounds, ub = bounds, method = method, cores = cores,
                  repetitions = repetitions, use_neff = use_neff, packages = packages,
@@ -271,28 +256,38 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
             class = c("jags_bridge_callback", "function"))
 }
 
-.check_posterior_scores <- function(x, log_posterior) {
-  if (inherits(log_posterior, "jags_bridge_callback") && any(!is.finite(x))) {
-    .jags_stop("A retained posterior draw has non-finite JAGS density. ",
-               "Check the model, parameterization and monitored values.")
+.jags_wrapper_bridge <- function(fit, forward, packages, ..., bridge_model = NULL) {
+  runjags <- inherits(fit, "runjags")
+  original <- if (runjags) fit[["method.options"]][["rjags"]] else fit[["model"]]
+  if (missing(bridge_model)) {
+    bridge_model <- if (runjags && !inherits(original, "jags")) {
+      .jags_runjags_model(fit, packages)
+    } else original
   }
-}
-
-.jags_wrapper_bridge <- function(fitted_model, draws, ..., bridge_model = fitted_model) {
   if (!inherits(bridge_model, "jags")) {
     .jags_stop("The fit has no compiled JAGS model. Supply bridge_model or a log_posterior callback.")
   }
-  bridge_sampler(bridge_model, draws = draws, ...)
+  # With a live graph, bridge_sampler.jags checks shared observations against
+  # the proposed evaluator. File-based fits can supply a realized-data model.
+  if (!inherits(original, "jags")) original <- bridge_model
+  draws <- if (runjags) {
+    # as.runjags.jags() may record an absent mutation as NA rather than NULL.
+    coda::as.mcmc.list(fit, add.mutate = !identical(fit$summary.pars$mutate, NA))
+  } else .jags_r2jags_draws(fit)
+  forward(samples = original, draws = draws, bridge_model = bridge_model, ...)
 }
 
 .jags_runjags_model <- function(fit, packages) {
   live <- fit[["method.options"]][["rjags"]]
   if (inherits(live, "jags")) return(live)
-  code <- paste(as.character(fit[["model"]]), collapse = "\n")
-  code <- gsub("(?s:/\\*.*?\\*/)|#[^\n]*", " ", code, perl = TRUE)
+  code <- .jags_strip_comments(as.character(fit[["model"]]))
   if (grepl("\\bdata\\s*\\{", code, perl = TRUE)) {
     .jags_stop("This runjags fit did not retain its compiled data-generation block. ",
                "Supply bridge_model with the original realized data.")
+  }
+  if (!requireNamespace("runjags", quietly = TRUE)) {
+    .jags_stop("Rebuilding a saved runjags fit requires the runjags package. ",
+               "Install it or supply bridge_model.")
   }
   # runjags' conversion can unload modules and change global factory settings.
   # Apply such instructions in an isolated R session.
@@ -320,23 +315,7 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   chains <- lapply(seq_len(dim(array)[2L]), function(i) {
     x <- matrix(array[, i, , drop = FALSE], nrow = dim(array)[1L],
                 dimnames = dimnames(array)[c(1L, 3L)])
-    coda::mcmc(x, start = out$n.burnin + out$n.thin, thin = out$n.thin)
+    coda::mcmc(x)
   })
   coda::mcmc.list(chains)
-}
-
-#' @export
-print.bridge_exact <- function(x, ...) {
-  cat("Log marginal likelihood (exact): ", format(x$logml), "\n", sep = "")
-  invisible(x)
-}
-
-#' @export
-summary.bridge_exact <- function(object, ...) {
-  data.frame(Logml_Estimate = object$logml, Method = "exact", Repetitions = 0L)
-}
-
-#' @export
-error_measures.bridge_exact <- function(bridge_object, ...) {
-  list(re2 = 0, cv = 0, percentage = "0%")
 }

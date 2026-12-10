@@ -2,20 +2,25 @@
 # load rjags or require a compiler.
 .jags_runtime <- new.env(parent = emptyenv())
 
-.jags_flags <- function() {
-  if (!requireNamespace("rjags", quietly = TRUE) ||
-      utils::packageVersion("rjags") < "5-5" ||
-      rjags::jags.version()[[1L, 1L]] != 5L) {
-    .jags_stop("The JAGS graph evaluator requires JAGS 5.x and rjags >= 5-5.")
+.jags_version <- function() {
+  if (requireNamespace("rjags", quietly = TRUE) && utils::packageVersion("rjags") >= "5-5") {
+    version <- rjags::jags.version()
+    if (version[[1L, 1L]] == 5L) return(as.character(version))
   }
-  rjags::pkg.compile.flags("ALL")
+  .jags_stop("The JAGS graph evaluator requires JAGS 5.x and rjags >= 5-5.")
+}
+
+.jags_strip_comments <- function(code) {
+  gsub("(?s:/\\*.*?\\*/)|#[^\n]*", " ", paste(code, collapse = "\n"), perl = TRUE)
 }
 
 .jags_build_dll <- function(source, flags) {
   build <- tempfile("bridgesampling-jags-")
-  if (!dir.create(build) ||
-      !file.copy(source, file.path(build, "bridge_jags.cpp"))) {
-    .jags_stop("Could not prepare the temporary JAGS adapter build directory.")
+  if (!dir.create(build)) .jags_stop("Could not create the temporary JAGS adapter build directory.")
+  built <- FALSE
+  on.exit(if (!built) unlink(build, recursive = TRUE))
+  if (!file.copy(source, file.path(build, "bridge_jags.cpp"))) {
+    .jags_stop("Could not copy the JAGS adapter source into its build directory.")
   }
   # R CMD SHLIB can write intermediate files in its working directory. Run it
   # in a child R process so neither the caller's directory nor its compiler
@@ -42,7 +47,9 @@
                "tools and JAGS development headers matching rjags.\n",
                paste(output, collapse = "\n"))
   }
-  normalizePath(path, winslash = "/", mustWork = TRUE)
+  path <- normalizePath(path, winslash = "/", mustWork = TRUE)
+  built <- TRUE
+  path
 }
 
 .jags_abi <- function(source, flags) {
@@ -64,7 +71,8 @@
 
 .jags_dll <- function(path = NULL) {
   if (!is.null(.jags_runtime$dll)) return(.jags_runtime$dll)
-  flags <- .jags_flags()
+  .jags_version()
+  flags <- rjags::pkg.compile.flags("ALL")
   source <- system.file("jags", "bridge_jags.cpp", package = "bridgesampling",
                         mustWork = TRUE)
   abi <- .jags_abi(source, flags)
@@ -88,7 +96,7 @@
 }
 
 .jags_model_spec <- function(model) {
-  .jags_flags()
+  version <- .jags_version()
   if (!inherits(model, "jags") || !is.function(model$ptr) ||
       !is.function(model$model) || !is.function(model$data) ||
       !is.function(model$state)) {
@@ -107,7 +115,7 @@
   # BUGS grammar permits a single data block before the model block. Keep
   # declarations, remove the generator, and recover its realized quantities
   # from the fitted graph. Never draw replacement observations.
-  text <- gsub("(?s:/\\*.*?\\*/)|#[^\n]*", " ", paste(code, collapse = "\n"), perl = TRUE)
+  text <- .jags_strip_comments(code)
   data_pos <- regexpr("\\bdata\\s*\\{", text, perl = TRUE)[1L]
   if (data_pos > 0L) {
     model_pos <- regexpr("\\bmodel\\s*\\{", text, perl = TRUE)[1L]
@@ -142,12 +150,11 @@
   states <- model$state(internal = TRUE)
   if (!length(states)) .jags_stop("The fitted JAGS model has no initialization state.")
   list(code = code, data = inputs, observed = observed, state = states[[1L]],
-       modules = rjags::list.modules(), jags = as.character(rjags::jags.version()))
+       modules = rjags::list.modules(), jags = version)
 }
 
 .jags_private_model <- function(spec) {
-  .jags_flags()
-  if (!identical(spec$jags, as.character(rjags::jags.version()))) {
+  if (!identical(spec$jags, .jags_version())) {
     .jags_stop("Rebuilding this model requires its original JAGS version ", spec$jags, ".")
   }
   missing <- setdiff(spec$modules, rjags::list.modules())

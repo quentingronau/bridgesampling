@@ -40,6 +40,7 @@ Computes error measures for estimated marginal likelihood.
 Computes error measures for marginal likelihood bridge sampling estimates. The approximate errors for a \code{bridge_object} of class \code{"bridge"} that has been obtained with \code{method = "normal"} and \code{repetitions = 1} are based on Fruehwirth-Schnatter (2004).
 Not applicable in case the object of class \code{"bridge"} has been obtained with \code{method = "warp3"} and \code{repetitions = 1}.
 To assess the uncertainty of the estimate in this case, it is recommended to run the \code{"warp3"} procedure multiple times.
+A result evaluated with \code{method = "exact"} has zero Monte Carlo error.
 }
 \note{
 For examples, see \code{\link{bridge_sampler}} and the accompanying vignettes: \cr \code{vignette("bridgesampling_example_jags")} \cr \code{vignette("bridgesampling_example_stan")}

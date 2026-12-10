@@ -35,5 +35,5 @@ likelihood tricks, weights or changes of coordinates are the caller's
 responsibility. Marginal likelihoods require proper, fully normalized factors.
 }
 \seealso{
-\link{bridge_sampler.jags}
+\link{bridge_sampler}
 }

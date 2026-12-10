@@ -22,8 +22,8 @@ NULL
 #' @method summary bridge
 #' @export
 summary.bridge <- function(object, na.rm = TRUE, ...) {
-  if (!(object$method %in% c("normal", "warp3"))) {
-    stop('object$method needs to be either "normal" or "warp3".', call. = FALSE)
+  if (!(object$method %in% c("normal", "warp3", "exact"))) {
+    stop('object$method needs to be "normal", "warp3", or "exact".', call. = FALSE)
   }
 
   if (object$method == "normal") {
@@ -37,11 +37,11 @@ summary.bridge <- function(object, na.rm = TRUE, ...) {
       "Repetitions" = 1,
       stringsAsFactors = FALSE
     )
-  } else if (object$method == "warp3") {
+  } else {
     out <- data.frame(
       "Logml_Estimate" = object$logml,
       "Method" = object$method,
-      "Repetitions" = 1
+      "Repetitions" = if (object$method == "exact") 0L else 1
     )
   }
 
@@ -77,7 +77,10 @@ summary.bridge_list <- function(object, na.rm = TRUE, ...) {
 #' @method print summary.bridge
 #' @export
 print.summary.bridge <- function(x, ...) {
-  if (x[["Method"]] == "normal") {
+  if (x[["Method"]] == "exact") {
+    cat("Log marginal likelihood (exact): ", format(x[["Logml_Estimate"]]), "\n", sep = "")
+    return(invisible(x))
+  } else if (x[["Method"]] == "normal") {
     cat(
       '\nBridge sampling log marginal likelihood estimate \n(method = "',
       as.character(x[["Method"]]),
@@ -141,6 +144,10 @@ print.summary.bridge_list <- function(x, ...) {
 #' @method print bridge
 #' @export
 print.bridge <- function(x, ...) {
+  if (identical(x$method, "exact")) {
+    cat("Log marginal likelihood (exact): ", format(x$logml), "\n", sep = "")
+    return(invisible(x))
+  }
   cat(
     "Bridge sampling estimate of the log marginal likelihood: ",
     round(x$logml, 5),

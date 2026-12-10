@@ -35,8 +35,7 @@
 
   # get mean & covariance matrix and generate samples from proposal
   m <- apply(samples_4_fit, 2, mean)
-  V_tmp <- cov(samples_4_fit)
-  V <- as.matrix(nearPD(V_tmp)$mat) # make sure that V is positive-definite
+  V <- .bridge_proposal_cov(samples_4_fit, log_posterior)
 
   # sample from multivariate normal distribution and evaluate for posterior samples and generated samples
   q12 <- dmvnorm(samples_4_iter, mean = m, sigma = V, log = TRUE)
@@ -48,105 +47,15 @@
     q22[[i]] <- dmvnorm(gen_samples[[i]], mean = m, sigma = V, log = TRUE)
   }
 
-  # evaluate log of likelihood times prior for posterior samples and generated samples
-  q21 <- vector(mode = "list", length = repetitions)
-  if (cores == 1) {
-    q11 <- apply(
-      .invTransform2Real(samples_4_iter, lb, ub, param_types),
-      1,
-      log_posterior,
-      data = data,
-      ...
-    ) +
-      .logJacobian(samples_4_iter, transTypes, lb, ub)
-    for (i in seq_len(repetitions)) {
-      q21[[i]] <- apply(
-        .invTransform2Real(gen_samples[[i]], lb, ub, param_types),
-        1,
-        log_posterior,
-        data = data,
-        ...
-      ) +
-        .logJacobian(gen_samples[[i]], transTypes, lb, ub)
-    }
-  } else if (cores > 1) {
-    if (.Platform$OS.type == "unix") {
-      split1 <- .split_matrix(
-        matrix = .invTransform2Real(samples_4_iter, lb, ub, param_types),
-        cores = cores
-      )
-      q11 <- parallel::mclapply(
-        split1,
-        FUN = function(x) apply(x, 1, log_posterior, data = data, ...),
-        mc.preschedule = FALSE,
-        mc.cores = cores
-      )
-      q11 <- unlist(q11) + .logJacobian(samples_4_iter, transTypes, lb, ub)
-      for (i in seq_len(repetitions)) {
-        split2 <- .split_matrix(
-          matrix = .invTransform2Real(gen_samples[[i]], lb, ub, param_types),
-          cores = cores
-        )
-        q21[[i]] <- parallel::mclapply(
-          split2,
-          FUN = function(x) apply(x, 1, log_posterior, data = data, ...),
-          mc.preschedule = FALSE,
-          mc.cores = cores
-        )
-        q21[[i]] <- unlist(q21[[i]]) +
-          .logJacobian(gen_samples[[i]], transTypes, lb, ub)
-      }
-    } else {
-      cl <- parallel::makeCluster(cores, useXDR = FALSE)
-      on.exit(parallel::stopCluster(cl), add = TRUE)
-      sapply(packages, function(x) {
-        parallel::clusterCall(
-          cl = cl,
-          "require",
-          package = x,
-          character.only = TRUE
-        )
-      })
-      parallel::clusterExport(cl = cl, varlist = varlist, envir = envir)
+  evaluator <- .bridge_evaluator(
+    log_posterior, ..., data = data, lb = lb, ub = ub, transTypes = transTypes,
+    param_types = param_types, cores = cores, packages = packages,
+    varlist = varlist, envir = envir, rcppFile = rcppFile
+  )
+  on.exit(evaluator$close(), add = TRUE)
+  q11 <- evaluator$evaluate(samples_4_iter, fit = samples_4_fit)
+  q21 <- lapply(gen_samples, evaluator$evaluate)
 
-      if (!is.null(rcppFile)) {
-        parallel::clusterExport(
-          cl = cl,
-          varlist = "rcppFile",
-          envir = parent.frame()
-        )
-        parallel::clusterCall(
-          cl = cl,
-          "require",
-          package = "Rcpp",
-          character.only = TRUE
-        )
-        parallel::clusterEvalQ(cl = cl, Rcpp::sourceCpp(file = rcppFile))
-      } else if (is.character(log_posterior)) {
-        parallel::clusterExport(cl = cl, varlist = log_posterior, envir = envir)
-      }
-
-      q11 <- parallel::parRapply(
-        cl = cl,
-        x = .invTransform2Real(samples_4_iter, lb, ub, param_types),
-        log_posterior,
-        data = data,
-        ...
-      ) +
-        .logJacobian(samples_4_iter, transTypes, lb, ub)
-      for (i in seq_len(repetitions)) {
-        q21[[i]] <- parallel::parRapply(
-          cl = cl,
-          x = .invTransform2Real(gen_samples[[i]], lb, ub, param_types),
-          log_posterior,
-          data = data,
-          ...
-        ) +
-          .logJacobian(gen_samples[[i]], transTypes, lb, ub)
-      }
-    }
-  }
-  .check_posterior_scores(q11, log_posterior)
   if (verbose) {
     print(
       "summary(q12): (log_dens of proposal (i.e., with dmvnorm) for posterior samples)"

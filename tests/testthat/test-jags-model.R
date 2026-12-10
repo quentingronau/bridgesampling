@@ -133,13 +133,16 @@ test_that("unrelated loaded modules are optional when rebuilding a model", {
   expect_false("glm" %in% attr(jags_log_posterior(model), "modules"))
 })
 
-test_that("support validation includes held-out posterior rows before warping", {
+test_that("support validation checks both posterior halves before warping", {
   model <- jags_test_model("model { x ~ dnorm(0,1); y ~ dunif(0,exp(x)) }", list(y = .1))
-  draws <- cbind(x = seq(-.5, .5, length.out = 20))
-  draws[18L, 1L] <- -10
-  for (method in c("normal", "warp3")) {
-    expect_error(bridge_sampler(model, draws, method = method, silent = TRUE),
-                 "posterior draw has non-finite")
+  for (i in c(3L, 18L)) {
+    draws <- cbind(x = seq(-.5, .5, length.out = 20))
+    draws[i, 1L] <- -10
+    for (method in c("normal", "warp3")) {
+      expect_error(bridge_sampler(model, draws, method = method, repetitions = 2L,
+                                  cores = 2L, silent = TRUE),
+                   "posterior draw has non-finite", class = "bridge_jags_error")
+    }
   }
 })
 
@@ -165,6 +168,9 @@ test_that("R2jags fits supply their model and monitored draws", {
                       progress.bar = "none", quiet = TRUE)
   estimate <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+  different <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }",
+                               list(y = -1))
+  expect_error(bridge_sampler(fit, bridge_model = different), "observed data for y")
 })
 
 test_that("runjags fits supply their model and monitored draws", {
@@ -181,12 +187,41 @@ test_that("runjags fits supply their model and monitored draws", {
                            summarise = FALSE, silent.jags = TRUE)
   estimate <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+  different <- jags_test_model(model, list(y = -1))
+  expect_error(bridge_sampler(fit, bridge_model = different), "observed data for y")
   # File-based runjags methods carry the model, data and chain states with no
   # live rjags pointer. Exercise that same public input after dropping the handle.
   fit$method.options$rjags <- NULL
   set.seed(87)
   rebuilt <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(rebuilt$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+
+  # A manual callback consumes its own data, bounds and additional arguments.
+  manual <- function(x, data, offset) {
+    dnorm(x["mu"], log = TRUE) + dnorm(data$y, x["mu"], 1, log = TRUE) + offset
+  }
+  manual_bridge <- bridge_sampler(fit, manual, data = list(y = 0.3), offset = 2,
+                                  lb = c(mu = -Inf), ub = c(mu = Inf), silent = TRUE)
+  expect_lt(abs(manual_bridge$logml - 2 - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+})
+
+test_that("a file-based runjags fit can use its explicit realized-data evaluator", {
+  jags_test_requirements()
+  skip_if_not_installed("runjags")
+  model <- "model { mu ~ dnorm(0, 1); y ~ dnorm(mu + offset, 1) }"
+  source <- paste("data {", "  offset ~ dnorm(0, 1)", "}", model, sep = "\n")
+  generated <- jags_test_model(source, list(y = 0.3))
+  converted <- runjags::as.runjags(generated, monitor = "mu", check = FALSE)
+  fit <- runjags::extend.jags(converted, method = "rjags", adapt = 100L,
+                              burnin = 100L, sample = 600L, summarise = FALSE,
+                              silent.jags = TRUE)
+  offset <- generated$data()$offset
+  realized <- jags_test_model(model, list(y = 0.3, offset = offset))
+  fit$method.options$rjags <- NULL
+  expect_error(bridge_sampler(fit), "data-generation block")
+  set.seed(124)
+  result <- bridge_sampler(fit, bridge_model = realized, silent = TRUE)
+  expect_lt(abs(result$logml - dnorm(0.3, offset, sqrt(2), log = TRUE)), 0.04)
 })
 
 test_that("a collapsed density uses the retained coordinates of multiple chains", {
@@ -272,9 +307,25 @@ test_that("finite discrete coordinates are summed with their prior masses", {
   indicators <- rjags::coda.samples(discrete_model, "z", n.iter = 20L)
   result <- bridge_sampler(discrete_model, indicators, silent = TRUE)
   expected <- log((1 - dat$q) * dnorm(dat$y) + dat$q * dnorm(dat$y, 2))
-  expect_s3_class(result, "bridge")
+  expect_identical(class(result), "bridge")
+  expect_identical(result$method, "exact")
+  expect_identical(result$niter, 0L)
+  expect_identical(result$mcse_logml, 0)
   expect_equal(result$logml, expected, tolerance = 1e-12)
   expect_equal(as.numeric(logml(result)), expected, tolerance = 1e-12)
+  s <- summary(result)
+  expect_s3_class(s, "summary.bridge")
+  expect_equal(s$Logml_Estimate, expected)
+  expect_identical(s$Repetitions, 0L)
+  expect_output(print(s), "exact")
+  expect_output(print(result), "exact")
+  expect_identical(error_measures(result), list(re2 = 0, cv = 0, percentage = "0%"))
+  expect_equal(bf(result, estimate, log = TRUE)$bf, expected - logml(estimate))
+  expect_equal(unname(post_prob(result, estimate))[1L], plogis(expected - logml(estimate)))
+  observed_only <- jags_test_model("model { y ~ dnorm(0, 1) }", list(y = dat$y))
+  analytic <- bridge_sampler(observed_only)
+  expect_identical(analytic$method, "exact")
+  expect_equal(logml(analytic), dnorm(dat$y, log = TRUE))
   expect_error(bridge_sampler(discrete_model, indicators, max_states = 1L,
                               silent = TRUE))
   expect_error(bridge_sampler(discrete_model, indicators, discrete = list(z = 0L),

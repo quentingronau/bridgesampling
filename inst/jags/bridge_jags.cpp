@@ -170,6 +170,10 @@ struct Plan {
     std::map<const Node *, string> names;
     R_xlen_t size;
     explicit Plan(BUGSModel *m) : model(m), size(0) {}
+    string node_name(const Node *node) const {
+        const auto found = names.find(node);
+        return found == names.end() ? model->symtab().getName(node) : found->second;
+    }
 };
 
 Console *console_from(SEXP pointer) {
@@ -282,7 +286,7 @@ void find_aliases(Plan &p, Console *console) {
         }
     }
     for (Block &b : p.blocks) {
-        b.name = p.names.count(b.node) ? p.names.at(b.node) : p.model->symtab().getName(b.node);
+        b.name = p.node_name(b.node);
         for (const auto &names : b.aliases)
             if (names.empty())
                 throw std::runtime_error("No scalar JAGS name for a component of " + b.name);
@@ -494,7 +498,7 @@ extern "C" SEXP bs_jags_plan(SEXP console_ptr) {
         SET_VECTOR_ELT(out, 1, nodes);
         vector<string> names;
         for (const StochasticNode *s : plan->observations)
-            names.push_back(plan->names.count(s) ? plan->names.at(s) : model->symtab().getName(s));
+            names.push_back(plan->node_name(s));
         SEXP observations = PROTECT(named_list(names));
         for (size_t i = 0; i < plan->observations.size(); ++i) {
             const StochasticNode *s = plan->observations[i];
@@ -513,7 +517,7 @@ extern "C" SEXP bs_jags_plan(SEXP console_ptr) {
         SET_VECTOR_ELT(out, 2, observations);
         names.clear();
         for (const StochasticNode *s : plan->excluded)
-            names.push_back(plan->names.count(s) ? plan->names.at(s) : model->symtab().getName(s));
+            names.push_back(plan->node_name(s));
         SET_VECTOR_ELT(out, 3, strings(names));
         module_metadata(*model, out);
         UNPROTECT(4);
