@@ -1,15 +1,15 @@
 
 context('basic bridge sampling behavior normal')
 
-test_that("a callback argument can be a prefix of log_posterior", {
+test_that("callback arguments can be prefixes of log_posterior and cl", {
   x <- cbind(mu = qnorm(((1:60) - 0.5) / 60))
-  lp <- function(s, data, log) dnorm(s, log = log)
-  reference <- function(s, data) dnorm(s, log = TRUE)
+  lp <- function(s, data, log, c) dnorm(s, log = log) + c
+  reference <- function(s, data) dnorm(s, log = TRUE) + 0.25
   for (method in c("normal", "warp3")) {
     set.seed(418)
-    with_arg <- bridge_sampler(x, log_posterior = lp, data = NULL, log = TRUE,
+    with_arg <- bridge_sampler(x, log_posterior = lp, data = NULL, log = TRUE, c = 0.25,
                                lb = c(mu = -Inf), ub = c(mu = Inf),
-                               method = method, silent = TRUE)
+                               method = method, cores = 2L, silent = TRUE)
     set.seed(418)
     expected <- bridge_sampler(x, log_posterior = reference, data = NULL,
                                lb = c(mu = -Inf), ub = c(mu = Inf),

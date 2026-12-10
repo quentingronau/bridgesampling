@@ -299,7 +299,7 @@
       parallel::clusterExport(cl, varlist = log_posterior, envir = envir)
     }
     score_rows <- function(x) {
-      parallel::parRapply(cl, x, log_posterior, data = data, ...)
+      parallel::parRapply(cl = cl, x = x, log_posterior, data = data, ...)
     }
   } else {
     score_rows <- rows
