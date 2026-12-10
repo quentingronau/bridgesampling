@@ -35,7 +35,8 @@
       cache <- .jags_runtime$worker_plan
       if (!identical(cache$key, key) || !identical(cache$pid, Sys.getpid())) {
         copy <- .jags_private_model(spec)
-        local_plan <- .Call(local_dll$plan, copy$ptr())
+        plan_routine <- local_dll$plan
+        local_plan <- .Call(plan_routine, copy$ptr())
         if (!identical(layout, .jags_node_layout(local_plan$nodes))) {
           .jags_stop("The rebuilt JAGS model has different stochastic coordinates.")
         }
@@ -55,7 +56,8 @@
   spec <- .jags_model_spec(model)
   dll <- .jags_dll()
   private <- .jags_private_model(spec)
-  plan <- .Call(dll$plan, private$ptr())
+  plan_routine <- dll$plan
+  plan <- .Call(plan_routine, private$ptr())
   # Include providers for live stochastic nodes and for names in the model
   # text. The latter covers functions folded to constants by the compiler.
   # Preserve module load order for overlapping registrations.

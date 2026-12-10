@@ -41,6 +41,8 @@ jobs:
           http-user-agent: ${{ matrix.config.http-user-agent }}
           use-public-rspm: true
 
+      - uses: ./.github/actions/setup-jags
+
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           dependencies: NA
@@ -61,14 +63,20 @@ jobs:
             RcppEigen
             BH
             R2jags
-            rjags
-            runjags
+            cran::rjags?source&nocache
+            cran::runjags?source&nocache
             knitr
             BayesFactor
             rstan
             rstanarm
             nimble
             MCMCpack
+
+      - name: Verify the JAGS runtime
+        shell: Rscript {0}
+        run: |
+          stopifnot(packageVersion("rjags") >= "5-5", rjags::jags.version() == "5.0.2",
+                    requireNamespace("R2jags"), requireNamespace("runjags"))
 
       - name: Build Cmdstan
         run: |

@@ -1,0 +1,58 @@
+name: Set up JAGS
+description: Install the JAGS 5.0.2 runtime and development headers for rjags.
+
+runs:
+  using: composite
+  steps:
+    - name: Install JAGS on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y gfortran libltdl-dev liblapack-dev libblas-dev
+        curl -fsSL --retry 3 -o JAGS-5.0.2.tar.gz https://downloads.sourceforge.net/project/mcmc-jags/JAGS/5.x/Source/JAGS-5.0.2.tar.gz
+        echo "80143e23fc6feca01d4cce440fd8f6aa865a03333ed36baf9e0ce30a8f9e3aea  JAGS-5.0.2.tar.gz" | sha256sum --check
+        tar -xzf JAGS-5.0.2.tar.gz
+        cd JAGS-5.0.2
+        ./configure --prefix=/usr/local --libdir=/usr/local/lib
+        make -j2
+        # Register JAGS with apt so pak can satisfy the rjags system requirement.
+        stage="$RUNNER_TEMP/jags-package"
+        make install DESTDIR="$stage"
+        mkdir -p "$stage/DEBIAN"
+        cat > "$stage/DEBIAN/control" <<EOF
+        Package: jags
+        Version: 5.0.2
+        Architecture: $(dpkg --print-architecture)
+        Maintainer: bridgesampling CI <noreply@github.com>
+        Description: JAGS runtime and development headers
+        EOF
+        dpkg-deb --build --root-owner-group "$stage" "$RUNNER_TEMP/jags.deb"
+        sudo dpkg -i "$RUNNER_TEMP/jags.deb"
+        sudo ldconfig
+        echo "PKG_CONFIG_PATH=/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+
+    - name: Install JAGS on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        curl -fsSL --retry 3 -o JAGS-5.0.2-universal.pkg https://downloads.sourceforge.net/project/mcmc-jags/JAGS/5.x/macOS/JAGS-5.0.2-universal.pkg
+        echo "93114f61d51ad4baae0699a2e6d55afb86c68c5ff0f1a75650884ee609758012  JAGS-5.0.2-universal.pkg" | shasum -a 256 --check
+        sudo installer -pkg JAGS-5.0.2-universal.pkg -target /
+        echo "PKG_CONFIG_PATH=/opt/jags/lib/pkgconfig-5${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+        echo "/opt/jags/bin" >> "$GITHUB_PATH"
+
+    - name: Install JAGS on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $installer = Join-Path $env:RUNNER_TEMP 'JAGS-5.0.2-x86_64.exe'
+        curl.exe -fsSL --retry 3 -o $installer https://github.com/r-windows/JAGS/releases/download/installers/JAGS-5.0.2-x86_64.exe
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        if ((Get-FileHash $installer).Hash -ne 'c3ba01821015db85d8143f313546b90a89c420ccd936f9a1a2cce7a784d282a3') { throw 'JAGS installer checksum mismatch' }
+        $process = Start-Process $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+        if ($process.ExitCode) { exit $process.ExitCode }
+        "JAGS_ROOT=C:/progra~1/JAGS/JAGS-5.0.2" >> $env:GITHUB_ENV
+        "JAGS_HOME=C:/progra~1/JAGS/JAGS-5.0.2" >> $env:GITHUB_ENV
