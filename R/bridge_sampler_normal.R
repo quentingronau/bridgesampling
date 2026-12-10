@@ -98,6 +98,7 @@
       }
     } else {
       cl <- parallel::makeCluster(cores, useXDR = FALSE)
+      on.exit(parallel::stopCluster(cl), add = TRUE)
       sapply(packages, function(x) {
         parallel::clusterCall(
           cl = cl,
@@ -143,9 +144,9 @@
         ) +
           .logJacobian(gen_samples[[i]], transTypes, lb, ub)
       }
-      parallel::stopCluster(cl)
     }
   }
+  .check_posterior_scores(q11, log_posterior)
   if (verbose) {
     print(
       "summary(q12): (log_dens of proposal (i.e., with dmvnorm) for posterior samples)"

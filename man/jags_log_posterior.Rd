@@ -16,7 +16,8 @@ both triangles of a stochastic symmetric matrix. Its \code{"nodes"} attribute
 describes their grouping, aliases, dimensions, and observed cells. Call the
 function with \code{numeric()} when there are no free cells.
 The \code{"observations"} and \code{"excluded"} attributes identify the
-observed factors and stochastic nodes pruned from the graph.
+observed factors and stochastic nodes pruned from the graph. The
+\code{"modules"} attribute lists the modules requested on reconstruction.
 }
 \description{
 Prepare a private copy of a fitted model and return a function that computes

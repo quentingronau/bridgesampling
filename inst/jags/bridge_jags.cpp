@@ -8,12 +8,14 @@
 #include <matrix/lapack.h>
 #include <model/BUGSModel.h>
 #include <model/NodeArraySubset.h>
+#include <module/Module.h>
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
 #include <R_ext/Visibility.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <memory>
@@ -236,6 +238,40 @@ SEXP named_list(const vector<string> &names) {
     return out;
 }
 
+// Workers rebuild every stochastic node, including predictive branches.
+// LogicalNode has no public function accessor, and a call used to construct
+// an index may never appear as a node. Return registered spellings so the R
+// side can include every possible provider of a symbol in the model source.
+void module_metadata(const Model &model, SEXP out) {
+    std::set<const Distribution *> needed;
+    for (const StochasticNode *s : model.stochasticNodes()) needed.insert(s->distribution());
+    vector<string> names;
+    for (const Module *m : Module::loadedModules()) names.push_back(m->name());
+    SEXP symbols = PROTECT(named_list(names));
+    std::set<string> required;
+    size_t i = 0;
+    for (const Module *m : Module::loadedModules()) {
+        std::set<string> terms;
+        for (const Function *f : m->functions()) {
+            terms.insert(f->name());
+            terms.insert(f->alias());
+            if (const LinkFunction *link = dynamic_cast<const LinkFunction *>(f))
+                terms.insert(link->linkName());
+        }
+        for (const Distribution *d : m->distributions()) {
+            terms.insert(d->name());
+            terms.insert(d->alias());
+            if (needed.erase(d)) required.insert(m->name());
+        }
+        terms.erase("");
+        SET_VECTOR_ELT(symbols, i++, strings(vector<string>(terms.begin(), terms.end())));
+    }
+    SET_VECTOR_ELT(out, 4, strings(vector<string>(required.begin(), required.end())));
+    SET_VECTOR_ELT(out, 5, Rf_ScalarLogical(needed.empty()));
+    SET_VECTOR_ELT(out, 6, symbols);
+    UNPROTECT(1);
+}
+
 SEXP describe(const Block &b) {
     SEXP out = PROTECT(named_list({"name","dist","labels","aliases","dim","observed",
                                    "value","lower","upper","fixed_support","full_rank","discrete","fixed_face"}));
@@ -353,6 +389,7 @@ double score(Plan &p, const double *values, const double *lo, const double *hi) 
 } // namespace
 
 extern "C" SEXP bs_jags_plan(SEXP console_ptr) {
+    char message[2048];
     try {
         Console *console = console_from(console_ptr);
         // The R interface supplies a private evaluator graph. getSubset()
@@ -362,7 +399,7 @@ extern "C" SEXP bs_jags_plan(SEXP console_ptr) {
         std::unique_ptr<Plan> p(new Plan(model));
         select_nodes(*p);
         find_aliases(*p, console);
-        SEXP out = PROTECT(named_list({"ptr","nodes","observations","excluded"}));
+        SEXP out = PROTECT(named_list({"ptr","nodes","observations","excluded","modules","modules_complete","module_symbols"}));
         SEXP ptr = PROTECT(R_MakeExternalPtr(p.get(), Rf_install("bridgesampling_jags_plan"),
                                               console_ptr));
         R_RegisterCFinalizerEx(ptr, finalize, TRUE);
@@ -395,14 +432,17 @@ extern "C" SEXP bs_jags_plan(SEXP console_ptr) {
         for (const StochasticNode *s : plan->excluded)
             names.push_back(plan->names.count(s) ? plan->names.at(s) : model->symtab().getName(s));
         SET_VECTOR_ELT(out, 3, strings(names));
+        module_metadata(*model, out);
         UNPROTECT(4);
         return out;
     } catch (const std::exception &e) {
-        Rf_error("%s", e.what());
+        std::snprintf(message, sizeof(message), "%s", e.what());
     }
+    Rf_error("%s", message);
 }
 
 extern "C" SEXP bs_jags_score(SEXP ptr, SEXP raw, SEXP covers) {
+    char message[2048];
     try {
         if (TYPEOF(ptr) != EXTPTRSXP || R_ExternalPtrTag(ptr) != Rf_install("bridgesampling_jags_plan") ||
             !R_ExternalPtrAddr(ptr)) throw std::runtime_error("Invalid or expired JAGS evaluator");
@@ -424,8 +464,9 @@ extern "C" SEXP bs_jags_score(SEXP ptr, SEXP raw, SEXP covers) {
         }
         return Rf_ScalarReal(score(*p, REAL(raw), lower, upper));
     } catch (const std::exception &e) {
-        Rf_error("%s", e.what());
+        std::snprintf(message, sizeof(message), "%s", e.what());
     }
+    Rf_error("%s", message);
 }
 
 extern "C" void attribute_visible R_init_bridge_jags(DllInfo *dll) {

@@ -115,7 +115,9 @@
     block <- substr(text, data_pos, model_pos - 1L)
     code <- paste0(substr(text, 1L, data_pos - 1L), substr(text, model_pos, nchar(text)))
     identifiers <- function(x) {
-      regmatches(x, gregexpr("[a-zA-Z][a-zA-Z0-9._]*", x, perl = TRUE))[[1L]]
+      tokens <- regmatches(x, gregexpr("[a-zA-Z][a-zA-Z0-9._]*(?:\\s*\\()?", x,
+                                       perl = TRUE))[[1L]]
+      tokens[!grepl("\\($", tokens)]
     }
     used <- identifiers(code)
     for (name in intersect(intersect(identifiers(block), used), names(observed))) {

@@ -17,19 +17,27 @@
   routine <- dll$score
   session <- .jags_session
   pid <- Sys.getpid()
+  key <- tempfile("bridgesampling-jags-plan-")
   rm(plan, dll)
   function(x) {
     if (!identical(pid, Sys.getpid()) || !identical(session, .jags_session)) {
       local_dll <- .jags_dll(path)
-      copy <- .jags_private_model(spec)
-      local_plan <- .Call(local_dll$plan, copy$ptr())
-      layout <- function(nodes) lapply(nodes, function(s) {
-        s[c("dist", "dim", "labels", "observed", "discrete", "full_rank")]
-      })
-      if (!identical(layout(nodes), layout(local_plan$nodes))) {
-        .jags_stop("The rebuilt JAGS model has different stochastic coordinates.")
+      # parRapply can deserialize the same closure repeatedly on one worker.
+      # Keep its most recent graph for the next chunk or repetition.
+      cache <- .jags_runtime$worker_plan
+      if (!identical(cache$key, key) || !identical(cache$pid, Sys.getpid())) {
+        copy <- .jags_private_model(spec)
+        local_plan <- .Call(local_dll$plan, copy$ptr())
+        layout <- function(nodes) lapply(nodes, function(s) {
+          s[c("dist", "dim", "labels", "observed", "discrete", "full_rank")]
+        })
+        if (!identical(layout(nodes), layout(local_plan$nodes))) {
+          .jags_stop("The rebuilt JAGS model has different stochastic coordinates.")
+        }
+        cache <- list(key = key, pid = Sys.getpid(), ptr = local_plan$ptr)
+        .jags_runtime$worker_plan <- cache
       }
-      ptr <<- local_plan$ptr
+      ptr <<- cache$ptr
       routine <<- local_dll$score
       pid <<- Sys.getpid()
       session <<- .jags_session
@@ -43,6 +51,18 @@
   dll <- .jags_dll()
   private <- .jags_private_model(spec)
   plan <- .Call(dll$plan, private$ptr())
+  # Include providers for live stochastic nodes and for names in the model
+  # text. The latter covers functions folded to constants by the compiler.
+  # Preserve module load order for overlapping registrations.
+  if (isTRUE(plan$modules_complete)) {
+    code <- gsub("(?s:/\\*.*?\\*/)|#[^\n]*", " ", paste(spec$code, collapse = "\n"), perl = TRUE)
+    mentioned <- vapply(plan$module_symbols, function(symbols) {
+      any(vapply(symbols, grepl, logical(1), x = code, fixed = TRUE))
+    }, logical(1))
+    rng <- sub("::.*", "", spec$state[[".RNG.name"]])
+    required <- c(plan$modules, names(mentioned)[mentioned], rng)
+    spec$modules <- spec$modules[spec$modules %in% required]
+  }
   list(spec = spec, dll = dll, plan = plan)
 }
 
@@ -61,7 +81,8 @@
 #' describes their grouping, aliases, dimensions, and observed cells. Call the
 #' function with \code{numeric()} when there are no free cells.
 #' The \code{"observations"} and \code{"excluded"} attributes identify the
-#' observed factors and stochastic nodes pruned from the graph.
+#' observed factors and stochastic nodes pruned from the graph. The
+#' \code{"modules"} attribute lists the modules requested on reconstruction.
 #' @details The optional backend uses JAGS 5 and rjags 5-5 or later. Unless
 #' the package distributor includes a matching prebuilt adapter, the first
 #' call in each R session compiles it with the local R C++ toolchain. The density
@@ -81,6 +102,7 @@ jags_log_posterior <- function(model) {
   attr(score, "nodes") <- nodes
   attr(score, "observations") <- backend$plan$observations
   attr(score, "excluded") <- backend$plan$excluded
+  attr(score, "modules") <- backend$spec$modules
   score
 }
 
@@ -134,7 +156,9 @@ jags_log_posterior <- function(model) {
 #' original scale are checked at the proposed parents. Unsupported geometry
 #' requires an explicit mapping or an equivalent evaluator model. The adapter
 #' cannot infer corrections for arbitrary constants in a likelihood trick or
-#' certify the normalization of a user-defined JAGS distribution.
+#' certify the normalization of a user-defined JAGS distribution. A valid
+#' transformed proposal that cannot be represented on the natural scale
+#' raises an error. Reparameterize the model or supply a suitable transform.
 #'
 #' Fits from R2jags and runjags can supply both the model and draws. For a
 #' runjags fit produced in another process, its saved model and data can be
@@ -226,14 +250,9 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
     .jags_stop("The posterior draws used to fit the bridge proposal do not span ",
                p, " independent coordinates.")
   }
-  # A posterior draw must have finite density even when an out-of-support
-  # proposal can legitimately have zero density (including warp3 reflections).
-  for (chain in chains) {
-    if (any(!is.finite(apply(chain, 1L, score, data = NULL)))) {
-      .jags_stop("A retained posterior draw has non-finite JAGS density. ",
-                 "Check the model, parameterization and monitored values.")
-    }
-  }
+  # The bridge engines score the held-out draws. Only the draws used to fit
+  # the proposal need a separate support check.
+  .check_posterior_scores(apply(fit, 1L, score, data = NULL), score)
   bounds <- stats::setNames(rep(Inf, p), colnames(fit))
   bridge_sampler(coda::mcmc.list(lapply(chains, coda::mcmc)), log_posterior = score,
                  data = NULL, lb = -bounds, ub = bounds, method = method, cores = cores,
@@ -245,7 +264,15 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
 .jags_bridge_callback <- function(chart_score, raw_score) {
   force(chart_score)
   force(raw_score)
-  function(x, data) chart_score(x, raw_score)
+  structure(function(x, data) chart_score(x, raw_score),
+            class = c("jags_bridge_callback", "function"))
+}
+
+.check_posterior_scores <- function(x, log_posterior) {
+  if (inherits(log_posterior, "jags_bridge_callback") && any(!is.finite(x))) {
+    .jags_stop("A retained posterior draw has non-finite JAGS density. ",
+               "Check the model, parameterization and monitored values.")
+  }
 }
 
 .jags_wrapper_bridge <- function(fitted_model, draws, ..., bridge_model = fitted_model) {

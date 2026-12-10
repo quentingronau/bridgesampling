@@ -64,14 +64,13 @@
   # evaluate log of likelihood times prior for posterior samples and generated samples
   q21 <- vector(mode = "list", length = repetitions)
   if (cores == 1) {
+    q11a <- apply(
+      .invTransform2Real(samples_4_iter, lb, ub, param_types),
+      1, log_posterior, data = data, ...
+    )
+    .check_posterior_scores(q11a, log_posterior)
     q11 <- log(
-      e^(apply(
-        .invTransform2Real(samples_4_iter, lb, ub, param_types),
-        1,
-        log_posterior,
-        data = data,
-        ...
-      ) +
+      e^(q11a +
         .logJacobian(samples_4_iter, transTypes, lb, ub)) +
         e^(apply(
           .invTransform2Real(
@@ -166,6 +165,7 @@
         mc.preschedule = FALSE,
         mc.cores = cores
       )
+      .check_posterior_scores(unlist(q11a), log_posterior)
       q11 <- log(
         e^(unlist(q11a) + .logJacobian(samples_4_iter, transTypes, lb, ub)) +
           e^(unlist(q11b) +
@@ -231,6 +231,7 @@
       }
     } else {
       cl <- parallel::makeCluster(cores, useXDR = FALSE)
+      on.exit(parallel::stopCluster(cl), add = TRUE)
       sapply(packages, function(x) {
         parallel::clusterCall(
           cl = cl,
@@ -259,14 +260,13 @@
         parallel::clusterExport(cl = cl, varlist = log_posterior, envir = envir)
       }
 
+      q11a <- parallel::parRapply(
+        cl = cl, x = .invTransform2Real(samples_4_iter, lb, ub, param_types),
+        log_posterior, data = data, ...
+      )
+      .check_posterior_scores(q11a, log_posterior)
       q11 <- log(
-        e^(parallel::parRapply(
-          cl = cl,
-          x = .invTransform2Real(samples_4_iter, lb, ub, param_types),
-          log_posterior,
-          data = data,
-          ...
-        ) +
+        e^(q11a +
           .logJacobian(samples_4_iter, transTypes, lb, ub)) +
           e^(parallel::parRapply(
             cl = cl,
@@ -333,7 +333,6 @@
               ))
         )
       }
-      parallel::stopCluster(cl)
     }
   }
   if (any(is.infinite(q11))) {

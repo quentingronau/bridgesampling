@@ -93,6 +93,56 @@ test_that("a monitored direct alias can supply a stochastic coordinate", {
   expect_error(bridge_sampler(model, duplicate, silent = TRUE))
 })
 
+test_that("a data-block identifier can also name a truncation operator", {
+  model <- jags_test_model("data { for (t in 1:T) { ys[t] <- y[t]/2 } }
+    model { s ~ dnorm(0, 1) T(0,); for (i in 1:3) { ys[i] ~ dnorm(0, 1/(s*s)) } }",
+    list(T = 3, y = c(.4, -.2, .6)))
+  score <- jags_log_posterior(model)
+  expect_equal(score(c(s = 1)), log(2) + dnorm(1, log = TRUE) +
+                 sum(dnorm(c(.2, -.1, .3), log = TRUE)), tolerance = 1e-12)
+})
+
+test_that("the normalized factors use parent-dependent bounds and full integer support", {
+  model <- jags_test_model("model {
+    lo ~ dnorm(0, 1); x ~ dnorm(0, 1) T(lo,); y ~ dnorm(x,1)
+  }", list(y = 0.2))
+  score <- jags_log_posterior(model)
+  expect_equal(score(c(lo = 0.3, x = 0.6)), dnorm(.3, log = TRUE) + dnorm(.6, log = TRUE) -
+                 pnorm(.3, lower.tail = FALSE, log.p = TRUE) + dnorm(.2, .6, log = TRUE))
+  expect_identical(score(c(lo = 0.7, x = 0.6)), -Inf)
+
+  model <- jags_test_model("model {
+    g ~ dbern(.5); n <- 1 + g; k ~ dbin(.4, n); y ~ dnorm(k,1)
+  }", list(y = 0.8))
+  ref <- sum(vapply(1:2, function(n) sum(dbinom(0:n, n, .4) * dnorm(.8, 0:n)), 0.0)) / 2
+  expect_equal(logml(bridge_sampler(model, discrete = list(k = 0:2))), log(ref))
+  expect_error(bridge_sampler(model, discrete = list(k = 0:1)), "cover|states")
+  model <- jags_test_model("model { a ~ dnorm(0,1); b ~ dnorm(0,1); s ~ dsum(a,b) }",
+                           list(s = 0.5))
+  expect_error(jags_log_posterior(model), "equality")
+  intrinsic <- jags_test_model("model { x[1:3] ~ drw1(1, pos[1:3]) }",
+                               list(x = c(.2, .4, .1), pos = 1:3))
+  expect_error(jags_log_posterior(intrinsic), "absolute marginal likelihood")
+})
+
+test_that("unrelated loaded modules are optional when rebuilding a model", {
+  model <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }", list(y = .1))
+  loaded <- "glm" %in% rjags::list.modules()
+  rjags::load.module("glm", quiet = TRUE)
+  on.exit(if (!loaded) rjags::unload.module("glm", quiet = TRUE), add = TRUE)
+  expect_false("glm" %in% attr(jags_log_posterior(model), "modules"))
+})
+
+test_that("support validation includes held-out posterior rows before warping", {
+  model <- jags_test_model("model { x ~ dnorm(0,1); y ~ dunif(0,exp(x)) }", list(y = .1))
+  draws <- cbind(x = seq(-.5, .5, length.out = 20))
+  draws[18L, 1L] <- -10
+  for (method in c("normal", "warp3")) {
+    expect_error(bridge_sampler(model, draws, method = method, silent = TRUE),
+                 "posterior draw has non-finite")
+  }
+})
+
 test_that("bridge workers evaluate the same target as the calling process", {
   model <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }", list(y = 0.5))
   draws <- rjags::coda.samples(model, "mu", n.iter = 400L)

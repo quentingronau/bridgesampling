@@ -116,7 +116,9 @@ For full-rank variables with parent-dependent bounds, proposals on the
 original scale are checked at the proposed parents. Unsupported geometry
 requires an explicit mapping or an equivalent evaluator model. The adapter
 cannot infer corrections for arbitrary constants in a likelihood trick or
-certify the normalization of a user-defined JAGS distribution.
+certify the normalization of a user-defined JAGS distribution. A valid
+transformed proposal that cannot be represented on the natural scale
+raises an error. Reparameterize the model or supply a suitable transform.
 
 Fits from R2jags and runjags can supply both the model and draws. For a
 runjags fit produced in another process, its saved model and data can be

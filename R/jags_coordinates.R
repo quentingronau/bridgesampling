@@ -377,6 +377,5 @@
     if (!is.finite(largest)) return(largest)
     largest + log(sum(exp(log_mass - largest))) + log_jac
   }
-  list(raw_names = raw_names, draw_names = draw_names, aliases = aliases[draw_names],
-       forward = forward, score = score, covers = covers)
+  list(draw_names = draw_names, forward = forward, score = score, covers = covers)
 }
