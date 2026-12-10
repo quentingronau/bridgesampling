@@ -1,19 +1,22 @@
 #'Computes log marginal likelihood via bridge sampling.
 #'@title Log Marginal Likelihood via Bridge Sampling
 #'@name bridge_sampler
-#'@param samples an \code{mcmc.list} object, a fitted \code{stanfit} object, a
-#'  \code{stanreg} object, a compiled \code{jags} model (with separate \code{draws}),
-#'  an \code{rjags} object, a \code{runjags} object, or a
-#'  \code{matrix} with posterior samples (\code{colnames} need to correspond to
-#'  parameter names in \code{lb} and \code{ub})  with posterior samples.
+#'@param samples A fitted \code{stanfit}, \code{stanreg}, \code{rjags}
+#'  (R2jags), or \code{runjags} object, or posterior draws in a matrix,
+#'  \code{mcmc}, or \code{mcmc.list}. For draws from
+#'  \code{rjags::coda.samples()}, supply the compiled model as \code{jags_model}.
+#'  A compiled \code{jags} model with separate \code{draws} is also accepted.
+#'  For a manual \code{log_posterior}, draw column names must match the
+#'  parameter names in \code{lb} and \code{ub}.
 #'@param log_posterior function or name of function that takes a parameter
 #'  vector and the \code{data} as input and returns the log of the unnormalized
 #'  posterior density (i.e., a scalar value). If the function name is passed,
 #'  the function should exist in the \code{.GlobalEnv}. For special behavior if
 #'  \code{cores > 1} see \code{Details}.
-#'@param ... additional arguments passed to \code{log_posterior}. Ignored for
-#'  the \code{stanfit} and \code{stanreg} methods. Additional arguments are
-#'  reserved for the compiled \code{jags} method.
+#'@param ... Additional arguments passed to a supplied \code{log_posterior}.
+#'  With automatic JAGS evaluation, \code{jags_model}, \code{discrete},
+#'  \code{max_states}, and \code{transform} can be supplied by name.
+#'  Ignored for the \code{stanfit} and \code{stanreg} methods.
 #'@param data data object which is used in \code{log_posterior}.
 #'@param stanfit_model for the \code{stanfit} method, an additional object of
 #'  class \code{"stanfit"} with the same model as \code{samples}, which will be
@@ -413,6 +416,15 @@ bridge_sampler.mcmc.list <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
+  if (.jags_requested(log_posterior, names(substitute(list(...))))) {
+    return(.jags_bridge_input(
+      samples, log_posterior, list(...), data = data, lb = lb, ub = ub,
+      rcppFile = rcppFile, param_types = if (!missing(param_types)) param_types,
+      packages = packages, repetitions = repetitions, method = method, cores = cores,
+      use_neff = use_neff, varlist = varlist, envir = envir, maxiter = maxiter,
+      silent = silent, verbose = verbose
+    ))
+  }
   # split samples in two parts
   nr <- nrow(samples[[1]])
   samples4fit_index <- seq_len(nr) %in% seq_len(round(nr / 2))
@@ -566,6 +578,15 @@ bridge_sampler.matrix <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
+  if (.jags_requested(log_posterior, names(substitute(list(...))))) {
+    return(.jags_bridge_input(
+      samples, log_posterior, list(...), data = data, lb = lb, ub = ub,
+      rcppFile = rcppFile, param_types = if (!missing(param_types)) param_types,
+      packages = packages, repetitions = repetitions, method = method, cores = cores,
+      use_neff = use_neff, varlist = varlist, envir = envir, maxiter = maxiter,
+      silent = silent, verbose = verbose
+    ))
+  }
   # see Meng & Wong (1996), equation 4.1
 
   # Check simplex computation
@@ -764,18 +785,17 @@ bridge_sampler.rjags <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
-  automatic <- is.null(log_posterior) && is.null(lb) && is.null(ub)
-  evaluate <- if (automatic) bridge_sampler.jags else bridge_sampler
+  automatic <- .jags_requested(log_posterior, names(substitute(list(...)))) ||
+    (is.null(log_posterior) && is.null(lb) && is.null(ub))
+  evaluate <- if (automatic) .jags_bridge_input else bridge_sampler
   forward <- function(...) {
     evaluate(..., repetitions = repetitions, method = method, cores = cores,
              use_neff = use_neff, packages = packages, varlist = varlist,
              envir = envir, maxiter = maxiter, silent = silent, verbose = verbose)
   }
   if (automatic) {
-    if (!is.null(data) || !is.null(rcppFile)) {
-      .jags_stop("The automatic JAGS evaluator uses the data and code of the fitted model.")
-    }
-    return(.jags_wrapper_bridge(samples, forward, packages, ...))
+    return(forward(samples, log_posterior, list(...), data = data, lb = lb,
+                   ub = ub, rcppFile = rcppFile))
   }
 
   if (inherits(samples, "runjags")) {

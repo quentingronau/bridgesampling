@@ -159,17 +159,26 @@ test_that("bridge workers evaluate the same target as the calling process", {
 test_that("R2jags fits supply their model and monitored draws", {
   jags_test_requirements()
   skip_if_not_installed("R2jags")
-  con <- textConnection("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }")
-  on.exit(close(con))
+  sample_fit <- function(iterations) {
+    con <- textConnection("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }")
+    on.exit(close(con))
+    R2jags::jags(data = list(y = 0.3), parameters.to.save = "mu", model.file = con,
+                 n.chains = 2L, n.iter = iterations, n.burnin = 100L, n.thin = 1L,
+                 DIC = FALSE, progress.bar = "none", quiet = TRUE)
+  }
   set.seed(118)
-  fit <- R2jags::jags(data = list(y = 0.3), parameters.to.save = "mu",
-                      model.file = con, n.chains = 2L, n.iter = 500L,
-                      n.burnin = 100L, n.thin = 1L, DIC = FALSE,
-                      progress.bar = "none", quiet = TRUE)
+  fit <- sample_fit(500L)
+  replacement <- sample_fit(120L)
+  set.seed(1181)
   estimate <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+  set.seed(1181)
+  expect_equal(bridge_sampler(samples = fit, jags_model = replacement, silent = TRUE), estimate)
+  set.seed(1181)
+  expect_equal(bridge_sampler(fit, replacement, silent = TRUE), estimate)
   different <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }",
                                list(y = -1))
+  expect_error(bridge_sampler(fit, jags_model = different), "observed data for y")
   expect_error(bridge_sampler(fit, bridge_model = different), "observed data for y")
 })
 
@@ -185,8 +194,13 @@ test_that("runjags fits supply their model and monitored draws", {
                            monitor = "mu", n.chains = 2L, inits = inits,
                            adapt = 100L, burnin = 100L, sample = 400L,
                            summarise = FALSE, silent.jags = TRUE)
+  set.seed(1191)
   estimate <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+  set.seed(1191)
+  expect_equal(bridge_sampler(samples = fit, jags_model = fit, silent = TRUE), estimate)
+  set.seed(1191)
+  expect_equal(bridge_sampler(fit, fit, silent = TRUE), estimate)
   different <- jags_test_model(model, list(y = -1))
   expect_error(bridge_sampler(fit, bridge_model = different), "observed data for y")
   # File-based runjags methods carry the model, data and chain states with no
@@ -199,10 +213,10 @@ test_that("runjags fits supply their model and monitored draws", {
   expect_lt(abs(rebuilt$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
 
   # A manual callback consumes its own data, bounds and additional arguments.
-  manual <- function(x, data, offset) {
-    dnorm(x["mu"], log = TRUE) + dnorm(data$y, x["mu"], 1, log = TRUE) + offset
+  manual <- function(x, data, jags_model) {
+    dnorm(x["mu"], log = TRUE) + dnorm(data$y, x["mu"], 1, log = TRUE) + jags_model
   }
-  manual_bridge <- bridge_sampler(fit, manual, data = list(y = 0.3), offset = 2,
+  manual_bridge <- bridge_sampler(fit, manual, data = list(y = 0.3), jags_model = 2,
                                   lb = c(mu = -Inf), ub = c(mu = Inf), silent = TRUE)
   expect_lt(abs(manual_bridge$logml - 2 - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
 })
@@ -244,9 +258,28 @@ test_that("a collapsed density uses the retained coordinates of multiple chains"
     mu ~ dnorm(0, 1); y ~ dnorm(mu, 0.5)
   }", observed)
   draws <- rjags::coda.samples(fitted, "mu", n.iter = 1500L)
+  iteration <- collapsed$iter()
+  initial <- collapsed$state(internal = TRUE)
+  expect_error(bridge_sampler(collapsed), "posterior draws", class = "bridge_jags_error")
   expect_error(bridge_sampler(fitted, draws, silent = TRUE), "u")
   set.seed(120)
   estimate <- bridge_sampler(fitted, draws, bridge_model = collapsed, silent = TRUE)
+  set.seed(120)
+  expect_equal(bridge_sampler(samples = draws, jags_model = collapsed, silent = TRUE),
+               estimate)
+  set.seed(120)
+  expect_equal(bridge_sampler(draws, collapsed, silent = TRUE), estimate)
+  set.seed(120)
+  expect_equal(bridge_sampler(draws, bridge_model = collapsed, silent = TRUE), estimate)
+  one <- coda::mcmc(as.matrix(draws[[1L]])[1:200, , drop = FALSE])
+  set.seed(121)
+  one_fit <- bridge_sampler(collapsed, draws = one, silent = TRUE)
+  for (samples in list(one, as.matrix(one))) {
+    set.seed(121)
+    expect_equal(bridge_sampler(samples, collapsed, silent = TRUE), one_fit)
+    set.seed(121)
+    expect_equal(bridge_sampler(samples, jags_model = collapsed, silent = TRUE), one_fit)
+  }
   exact <- dnorm(observed$y, 0, sqrt(3), log = TRUE)
   # Here the collapsed posterior is Gaussian, precisely the proposal family.
   expect_lt(abs(estimate$logml - exact), 0.03)
@@ -256,6 +289,11 @@ test_that("a collapsed density uses the retained coordinates of multiple chains"
   set.seed(120)
   warped <- bridge_sampler(fitted, draws, bridge_model = collapsed, method = "warp3",
                            repetitions = 2L, silent = TRUE)
+  set.seed(120)
+  expect_equal(bridge_sampler(draws, jags_model = collapsed, method = "warp3",
+                              repetitions = 2L, silent = TRUE), warped)
+  expect_identical(collapsed$iter(), iteration)
+  expect_identical(collapsed$state(internal = TRUE), initial)
   expect_s3_class(warped, "bridge_list")
   expect_lt(max(abs(warped$logml - exact)), 0.03)
 
@@ -268,6 +306,54 @@ test_that("a collapsed density uses the retained coordinates of multiple chains"
   transformed <- bridge_sampler(fitted, draws, bridge_model = collapsed,
                                 transform = transform, silent = TRUE)
   expect_lt(abs(transformed$logml - exact), 0.03)
+})
+
+test_that("manual draw callbacks receive their own jags_model argument", {
+  x <- cbind(mu = qnorm(((1:60) - 0.5) / 60))
+  token <- structure(list(offset = 1.5), class = "jags")
+  reference <- function(s, data) dnorm(s, log = TRUE) + 2
+  callback <- function(s, data, jags_model, bridge_model, draws, discrete, max_states, transform) {
+    stopifnot(draws == 1, discrete == 2, max_states == 3, transform == 4)
+    dnorm(s, log = TRUE) + jags_model$offset + bridge_model
+  }
+  for (samples in list(x, coda::mcmc(x), coda::mcmc.list(coda::mcmc(x), coda::mcmc(-x)))) {
+    set.seed(524)
+    expected <- bridge_sampler(samples, reference, data = NULL, lb = c(mu = -Inf),
+                               ub = c(mu = Inf), silent = TRUE)
+    set.seed(524)
+    result <- bridge_sampler(samples, callback, jags_model = token, bridge_model = .5,
+                             draws = 1, discrete = 2, max_states = 3, transform = 4,
+                             data = NULL, lb = c(mu = -Inf), ub = c(mu = Inf),
+                             silent = TRUE)
+    expect_equal(result, expected)
+  }
+})
+
+test_that("a draws-first JAGS call diagnoses conflicting evaluators and options", {
+  model <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }", list(y = 0.3))
+  draws <- cbind(mu = seq(-1, 1, length.out = 20))
+  args <- list(samples = draws, jags_model = model)
+  for (extra in list(list(data = list(y = 0.3)), list(lb = c(mu = -Inf)),
+                     list(ub = c(mu = Inf)), list(rcppFile = "unused.cpp"),
+                     list(param_types = "simplex"))) {
+    expect_error(do.call(bridge_sampler, c(args, extra)), class = "bridge_jags_error")
+  }
+  for (name in c("foo", "fo", "f", "p")) {
+    expect_error(do.call(bridge_sampler, c(args, stats::setNames(list(1), name))),
+                 "Unexpected", class = "bridge_jags_error")
+  }
+  expect_error(bridge_sampler(draws, jags_model = 1), class = "bridge_jags_error")
+  expect_error(bridge_sampler(draws, model, 42), class = "bridge_jags_error")
+  expect_error(bridge_sampler(draws, jags_model = model, bridge_model = model),
+               class = "bridge_jags_error")
+  expect_error(bridge_sampler(draws, model, jags_model = model), class = "bridge_jags_error")
+})
+
+test_that("draw subclasses can provide their own bridge method", {
+  bridge_sampler.parity_draws <- function(samples, ..., jags_model) jags_model$value
+  samples <- structure(cbind(mu = 1:5), class = c("parity_draws", "matrix", "array"))
+  model <- structure(list(value = 17), class = "jags")
+  expect_identical(bridge_sampler(samples, jags_model = model), 17)
 })
 
 test_that("two Dirichlet nodes are transformed as separate simplexes", {

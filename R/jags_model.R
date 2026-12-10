@@ -125,16 +125,22 @@ jags_log_posterior <- function(model) {
 }
 
 #' @rdname bridge_sampler
-#' @param draws A named-column matrix, \code{mcmc}, or \code{mcmc.list} of
-#' posterior draws. Supply the monitored primitive coordinates needed by
-#' \code{bridge_model}, or a direct alias for each. Additional monitors may be
-#' present. A finite discrete state summed out exactly needs no draws.
-#' @param bridge_model The compiled model to evaluate. An explicitly supplied
-#' alternative asserts that these draws have its posterior distribution and the
+#' @param jags_model Optional evaluator for JAGS, analogous to
+#' \code{stanfit_model} for RStan. Supply a compiled \code{rjags::jags.model()}
+#' object or an R2jags or runjags fit that supplies one. A fitted object
+#' passed as \code{samples} supplies its own evaluator by default.
+#' Standalone posterior draws require an evaluator. An explicitly supplied
+#' alternative asserts that the draws have its posterior distribution and the
 #' same evidence. Shared observations are checked against the fitted model or
 #' the known outcomes in a saved runjags input dump. For example, an equivalent
 #' model can integrate out Gaussian random effects exactly and use only draws
 #' of the remaining parameters.
+#' @param draws Posterior draws for the model-first form
+#' \code{bridge_sampler(model, draws)}. As with draws passed as \code{samples},
+#' supply a named-column matrix, \code{mcmc}, or \code{mcmc.list} with the
+#' primitive coordinates needed by the evaluator or direct aliases.
+#' Additional monitors are allowed. A finite discrete state summed out exactly
+#' needs no draws.
 #' @param discrete Optional named list of contiguous integer vectors covering
 #' the complete support of individual discrete cells. Fixed finite scalar
 #' supports are inferred. Fixed-size multinomial counts are summed over the
@@ -150,7 +156,12 @@ jags_log_posterior <- function(model) {
 #' \code{log_jacobian(z)} returns the log absolute Jacobian of the inverse
 #' with respect to the independent coordinates of the natural measure.
 #' @section Compiled JAGS models:
-#' The method for \code{rjags::jags.model()} evaluates the fitted graph at
+#' Use \code{bridge_sampler(fit)} for R2jags and runjags fits, as for an
+#' RStan fit. With plain rjags, \code{coda.samples()} returns the saved draws
+#' separately: use \code{bridge_sampler(draws, jags_model = model)}. The
+#' evaluator can also be the second positional argument. The JAGS argument
+#' name \code{bridge_model} is accepted as an alias for \code{jags_model}.
+#' The method evaluates the fitted graph at
 #' posterior and proposal draws using its priors, deterministic calculations
 #' and likelihood. The same density is available through \code{\link{jags_log_posterior}}.
 #' By default, scalar bounds, full-rank real arrays, individual
@@ -169,7 +180,7 @@ jags_log_posterior <- function(model) {
 #' Fits from R2jags and runjags can supply both the model and draws. For a
 #' runjags fit produced in another process, its saved model and data can be
 #' recompiled. A fit with a BUGS data-generation block needs a retained model
-#' or an explicit \code{bridge_model} with the original realized data.
+#' or an explicit \code{jags_model} with the original realized data.
 #'
 #' The optional native adapter requires JAGS 5 and rjags 5-5 or later. Unless
 #' the distributor includes a matching adapter, its first use requires the
@@ -180,23 +191,31 @@ jags_log_posterior <- function(model) {
 #' @examples
 #' \dontrun{
 #' con <- textConnection("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }")
-#' fit <- rjags::jags.model(con, data = list(y = 0.5), n.chains = 2)
+#' model <- rjags::jags.model(con, data = list(y = 0.5), n.chains = 2)
 #' close(con)
-#' draws <- rjags::coda.samples(fit, "mu", n.iter = 2000)
-#' logml(bridge_sampler(fit, draws))
-#' jags_log_posterior(fit)(c(mu = 0.1))
+#' draws <- rjags::coda.samples(model, "mu", n.iter = 2000)
+#' result <- bridge_sampler(samples = draws, jags_model = model)
+#' logml(result)
+#' jags_log_posterior(model)(c(mu = 0.1))
 #' }
 #' @export
-bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = samples,
-                                discrete = NULL, max_states = 4096L, transform = NULL,
-                                repetitions = 1, method = "normal", cores = 1,
-                                use_neff = TRUE, packages = NULL, varlist = NULL,
-                                envir = .GlobalEnv, maxiter = 1000, silent = FALSE,
-                                verbose = FALSE) {
-  if (length(substitute(list(...))) > 1L) .jags_stop("Unexpected argument to the JAGS bridge method.")
+bridge_sampler.jags <- function(
+  samples, draws = NULL, ..., jags_model = samples,
+  repetitions = 1, method = "normal", cores = 1, use_neff = TRUE,
+  maxiter = 1000, silent = FALSE, verbose = FALSE,
+  discrete = NULL, max_states = 4096L, transform = NULL,
+  packages = NULL, varlist = NULL, envir = .GlobalEnv
+) {
+  dots <- as.list(substitute(list(...)))[-1L]
+  if (length(dots)) {
+    if (!identical(names(dots), "bridge_model")) .jags_stop("Unexpected argument to the JAGS bridge method.")
+    if (!missing(jags_model)) .jags_stop("Supply the JAGS evaluator only once.")
+    jags_model <- ..1
+  }
   method <- match.arg(method, c("normal", "warp3"))
-  backend <- .jags_prepare(bridge_model)
-  if (!identical(bridge_model, samples)) {
+  jags_model <- .jags_evaluator_model(jags_model, packages)
+  backend <- .jags_prepare(jags_model)
+  if (!identical(jags_model, samples)) {
     .jags_check_observations(samples, backend)
   }
   coordinates <- .jags_coordinates(backend$plan$nodes, discrete, max_states, transform)
@@ -205,7 +224,7 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   score <- .jags_bridge_callback(coordinates$score, raw_score)
   empty <- matrix(numeric(), 1L, 0L)
   if (is.null(draws) && length(coordinates$draw_names) && is.null(transform)) {
-    .jags_stop("Supply posterior draws for the JAGS model.")
+    .jags_stop("Supply posterior draws from coda.samples() using bridge_sampler(draws, jags_model = model).")
   }
   if (!is.null(draws) && !is.matrix(draws) && !inherits(draws, c("mcmc", "mcmc.list"))) {
     .jags_stop("draws must be a matrix, mcmc, or mcmc.list.")
@@ -275,25 +294,59 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   }
 }
 
-.jags_wrapper_bridge <- function(fit, forward, packages, ..., bridge_model = NULL) {
-  runjags <- inherits(fit, "runjags")
-  original <- if (runjags) fit[["method.options"]][["rjags"]] else fit[["model"]]
-  if (missing(bridge_model)) {
-    bridge_model <- if (runjags && !inherits(original, "jags")) {
-      .jags_runjags_model(fit, packages)
-    } else original
-  } else if (runjags && !inherits(original, "jags")) {
-    original <- fit
+.jags_requested <- function(log_posterior, dot_names) {
+  (is.list(log_posterior) && inherits(log_posterior, c("jags", "rjags", "runjags"))) ||
+    (is.null(log_posterior) && any(c("jags_model", "bridge_model") %in% dot_names))
+}
+
+.jags_evaluator_model <- function(model, packages) {
+  if (inherits(model, "rjags")) model <- model[["model"]]
+  if (inherits(model, "runjags")) model <- .jags_runjags_model(model, packages)
+  if (!inherits(model, "jags")) {
+    .jags_stop("Supply a compiled JAGS model or a fit containing one in 'jags_model', ",
+               "or supply a log_posterior callback.")
   }
-  if (!inherits(bridge_model, "jags")) {
-    .jags_stop("The fit has no compiled JAGS model. Supply bridge_model or a log_posterior callback.")
+  model
+}
+
+.jags_bridge_input <- function(samples, positional, options, ..., data, lb, ub,
+                               rcppFile, param_types = NULL, packages) {
+  if (!is.null(data) || !is.null(lb) || !is.null(ub) || !is.null(rcppFile) ||
+      !all(param_types %in% "real")) {
+    .jags_stop("The automatic JAGS evaluator uses the data and code of the fitted model ",
+               "and determines its parameter bounds and types.")
   }
-  if (!inherits(original, c("jags", "runjags"))) original <- bridge_model
-  draws <- if (runjags) {
+  keys <- names(options)
+  if (length(keys) != length(options) || !.jags_valid_names(keys)) {
+    .jags_stop("Additional arguments to the JAGS bridge method must have unique, nonempty names.")
+  }
+  other <- setdiff(keys, c("jags_model", "bridge_model", "discrete", "max_states", "transform"))
+  if (length(other)) .jags_stop("Unexpected JAGS bridge argument: ", other[1L], ".")
+  model_key <- intersect(keys, c("jags_model", "bridge_model"))
+  if (length(model_key) > 1L || (length(model_key) == 1L && !is.null(positional))) {
+    .jags_stop("Supply the JAGS evaluator only once.")
+  }
+  supplied <- length(model_key) > 0L || !is.null(positional)
+  model <- if (length(model_key)) options[[model_key]] else if (supplied) positional else samples
+  model <- .jags_evaluator_model(model, packages)
+  options[model_key] <- NULL
+
+  original <- model
+  if (inherits(samples, "runjags")) {
+    live <- samples[["method.options"]][["rjags"]]
+    if (supplied) original <- if (inherits(live, "jags")) live else samples
     # as.runjags.jags() may record an absent mutation as NA rather than NULL.
-    coda::as.mcmc.list(fit, add.mutate = !identical(fit$summary.pars$mutate, NA))
-  } else .jags_r2jags_draws(fit)
-  forward(samples = original, draws = draws, bridge_model = bridge_model, ...)
+    draws <- coda::as.mcmc.list(samples, add.mutate = !identical(samples$summary.pars$mutate, NA))
+  } else if (inherits(samples, "rjags")) {
+    if (supplied && inherits(samples[["model"]], "jags")) original <- samples[["model"]]
+    draws <- .jags_r2jags_draws(samples)
+  } else {
+    # A coda object or matrix contains the draws alone; the caller identifies
+    # the corresponding evaluator. Keep a multi-chain object intact.
+    draws <- samples
+  }
+  do.call(bridge_sampler.jags,
+          c(list(samples = original, draws = draws, jags_model = model, packages = packages, ...), options))
 }
 
 .jags_runjags_model <- function(fit, packages) {
@@ -302,11 +355,11 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   code <- .jags_strip_comments(as.character(fit[["model"]]))
   if (grepl("\\bdata\\s*\\{", code, perl = TRUE)) {
     .jags_stop("This runjags fit did not retain its compiled data-generation block. ",
-               "Supply bridge_model with the original realized data.")
+               "Supply jags_model with the original realized data.")
   }
   if (!requireNamespace("runjags", quietly = TRUE)) {
     .jags_stop("Rebuilding a saved runjags fit requires the runjags package. ",
-               "Install it or supply bridge_model.")
+               "Install it or supply jags_model.")
   }
   # runjags' conversion can unload modules and change global factory settings.
   # Apply such instructions in an isolated R session.

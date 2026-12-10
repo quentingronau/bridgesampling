@@ -172,32 +172,35 @@ bridge_sampler(samples, ...)
   samples,
   draws = NULL,
   ...,
-  bridge_model = samples,
-  discrete = NULL,
-  max_states = 4096L,
-  transform = NULL,
+  jags_model = samples,
   repetitions = 1,
   method = "normal",
   cores = 1,
   use_neff = TRUE,
-  packages = NULL,
-  varlist = NULL,
-  envir = .GlobalEnv,
   maxiter = 1000,
   silent = FALSE,
-  verbose = FALSE
+  verbose = FALSE,
+  discrete = NULL,
+  max_states = 4096L,
+  transform = NULL,
+  packages = NULL,
+  varlist = NULL,
+  envir = .GlobalEnv
 )
 }
 \arguments{
-\item{samples}{an \code{mcmc.list} object, a fitted \code{stanfit} object, a
-\code{stanreg} object, a compiled \code{jags} model (with separate \code{draws}),
-an \code{rjags} object, a \code{runjags} object, or a
-\code{matrix} with posterior samples (\code{colnames} need to correspond to
-parameter names in \code{lb} and \code{ub})  with posterior samples.}
+\item{samples}{A fitted \code{stanfit}, \code{stanreg}, \code{rjags}
+(R2jags), or \code{runjags} object, or posterior draws in a matrix,
+\code{mcmc}, or \code{mcmc.list}. For draws from
+\code{rjags::coda.samples()}, supply the compiled model as \code{jags_model}.
+A compiled \code{jags} model with separate \code{draws} is also accepted.
+For a manual \code{log_posterior}, draw column names must match the
+parameter names in \code{lb} and \code{ub}.}
 
-\item{...}{additional arguments passed to \code{log_posterior}. Ignored for
-the \code{stanfit} and \code{stanreg} methods. Additional arguments are
-reserved for the compiled \code{jags} method.}
+\item{...}{Additional arguments passed to a supplied \code{log_posterior}.
+With automatic JAGS evaluation, \code{jags_model}, \code{discrete},
+\code{max_states}, and \code{transform} can be supplied by name.
+Ignored for the \code{stanfit} and \code{stanreg} methods.}
 
 \item{repetitions}{number of repetitions.}
 
@@ -280,13 +283,19 @@ will be exported to the nodes). Default is \code{\link{.GlobalEnv}}.}
 \code{Rcpp} function, \code{rcppFile} specifies the path to the cpp file
 (will be compiled on all cores).}
 
-\item{draws}{A named-column matrix, \code{mcmc}, or \code{mcmc.list} of
-posterior draws. Supply the monitored primitive coordinates needed by
-\code{bridge_model}, or a direct alias for each. Additional monitors may be
-present. A finite discrete state summed out exactly needs no draws.}
+\item{draws}{Posterior draws for the model-first form
+\code{bridge_sampler(model, draws)}. As with draws passed as \code{samples},
+supply a named-column matrix, \code{mcmc}, or \code{mcmc.list} with the
+primitive coordinates needed by the evaluator or direct aliases.
+Additional monitors are allowed. A finite discrete state summed out exactly
+needs no draws.}
 
-\item{bridge_model}{The compiled model to evaluate. An explicitly supplied
-alternative asserts that these draws have its posterior distribution and the
+\item{jags_model}{Optional evaluator for JAGS, analogous to
+\code{stanfit_model} for RStan. Supply a compiled \code{rjags::jags.model()}
+object or an R2jags or runjags fit that supplies one. A fitted object
+passed as \code{samples} supplies its own evaluator by default.
+Standalone posterior draws require an evaluator. An explicitly supplied
+alternative asserts that the draws have its posterior distribution and the
 same evidence. Shared observations are checked against the fitted model or
 the known outcomes in a saved runjags input dump. For example, an equivalent
 model can integrate out Gaussian random effects exactly and use only draws
@@ -407,7 +416,12 @@ To be able to use a \code{stanreg} object for \code{samples}, the user
 
 \section{Compiled JAGS models}{
 
-The method for \code{rjags::jags.model()} evaluates the fitted graph at
+Use \code{bridge_sampler(fit)} for R2jags and runjags fits, as for an
+RStan fit. With plain rjags, \code{coda.samples()} returns the saved draws
+separately: use \code{bridge_sampler(draws, jags_model = model)}. The
+evaluator can also be the second positional argument. The JAGS argument
+name \code{bridge_model} is accepted as an alias for \code{jags_model}.
+The method evaluates the fitted graph at
 posterior and proposal draws using its priors, deterministic calculations
 and likelihood. The same density is available through \code{\link{jags_log_posterior}}.
 By default, scalar bounds, full-rank real arrays, individual
@@ -426,7 +440,7 @@ raises an error. Reparameterize the model or supply a suitable transform.
 Fits from R2jags and runjags can supply both the model and draws. For a
 runjags fit produced in another process, its saved model and data can be
 recompiled. A fit with a BUGS data-generation block needs a retained model
-or an explicit \code{bridge_model} with the original realized data.
+or an explicit \code{jags_model} with the original realized data.
 
 The optional native adapter requires JAGS 5 and rjags 5-5 or later. Unless
 the distributor includes a matching adapter, its first use requires the
@@ -647,11 +661,12 @@ bf(bridge_1, bridge_2)
 
 \dontrun{
 con <- textConnection("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }")
-fit <- rjags::jags.model(con, data = list(y = 0.5), n.chains = 2)
+model <- rjags::jags.model(con, data = list(y = 0.5), n.chains = 2)
 close(con)
-draws <- rjags::coda.samples(fit, "mu", n.iter = 2000)
-logml(bridge_sampler(fit, draws))
-jags_log_posterior(fit)(c(mu = 0.1))
+draws <- rjags::coda.samples(model, "mu", n.iter = 2000)
+result <- bridge_sampler(samples = draws, jags_model = model)
+logml(result)
+jags_log_posterior(model)(c(mu = 0.1))
 }
 }
 \references{
