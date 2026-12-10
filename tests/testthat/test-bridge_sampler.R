@@ -13,7 +13,7 @@ test_that("callback arguments can be prefixes of log_posterior and cl", {
     set.seed(418)
     expected <- bridge_sampler(x, log_posterior = reference, data = NULL,
                                lb = c(mu = -Inf), ub = c(mu = Inf),
-                               method = method, silent = TRUE)
+                               method = method, cores = 2L, silent = TRUE)
     expect_equal(with_arg, expected)
   }
 })
