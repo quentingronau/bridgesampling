@@ -764,12 +764,14 @@ bridge_sampler.rjags <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
+  automatic <- is.null(log_posterior) && is.null(lb) && is.null(ub)
+  evaluate <- if (automatic) bridge_sampler.jags else bridge_sampler
   forward <- function(...) {
-    bridge_sampler(..., repetitions = repetitions, method = method, cores = cores,
-                   use_neff = use_neff, packages = packages, varlist = varlist,
-                   envir = envir, maxiter = maxiter, silent = silent, verbose = verbose)
+    evaluate(..., repetitions = repetitions, method = method, cores = cores,
+             use_neff = use_neff, packages = packages, varlist = varlist,
+             envir = envir, maxiter = maxiter, silent = silent, verbose = verbose)
   }
-  if (is.null(log_posterior) && is.null(lb) && is.null(ub)) {
+  if (automatic) {
     if (!is.null(data) || !is.null(rcppFile)) {
       .jags_stop("The automatic JAGS evaluator uses the data and code of the fitted model.")
     }

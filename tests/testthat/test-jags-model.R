@@ -192,6 +192,8 @@ test_that("runjags fits supply their model and monitored draws", {
   # File-based runjags methods carry the model, data and chain states with no
   # live rjags pointer. Exercise that same public input after dropping the handle.
   fit$method.options$rjags <- NULL
+  archived_model <- unserialize(serialize(different, NULL))
+  expect_error(bridge_sampler(fit, bridge_model = archived_model), "observed data for y")
   set.seed(87)
   rebuilt <- bridge_sampler(fit, silent = TRUE)
   expect_lt(abs(rebuilt$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
@@ -208,20 +210,29 @@ test_that("runjags fits supply their model and monitored draws", {
 test_that("a file-based runjags fit can use its explicit realized-data evaluator", {
   jags_test_requirements()
   skip_if_not_installed("runjags")
-  model <- "model { mu ~ dnorm(0, 1); y ~ dnorm(mu + offset, 1) }"
-  source <- paste("data {", "  offset ~ dnorm(0, 1)", "}", model, sep = "\n")
-  generated <- jags_test_model(source, list(y = 0.3))
+  # The archive has a known observation, a generated observation, and a
+  # fixed covariate in the same array. Reverse the covariate coding in the
+  # equivalent evaluator to check only stochastic outcome cells are compared.
+  input <- list(y = c(0.3, NA_real_, 0.2))
+  generated <- jags_test_model("data { y[2] ~ dnorm(0, 1) }
+    model { mu ~ dnorm(0, 1); for (i in 1:2) { y[i] ~ dnorm(mu + y[3], 1) } }",
+    input)
+  observations <- generated$data()$y[1:2]
   converted <- runjags::as.runjags(generated, monitor = "mu", check = FALSE)
   fit <- runjags::extend.jags(converted, method = "rjags", adapt = 100L,
                               burnin = 100L, sample = 600L, summarise = FALSE,
                               silent.jags = TRUE)
-  offset <- generated$data()$offset
-  realized <- jags_test_model(model, list(y = 0.3, offset = offset))
   fit$method.options$rjags <- NULL
+  fit$data <- runjags::dump.format(input)
   expect_error(bridge_sampler(fit), "data-generation block")
+  alternative <- "model { mu ~ dnorm(0, 1); for (i in 1:2) { y[i] ~ dnorm(mu - y[3], 1) } }"
+  replacement <- jags_test_model(alternative, list(y = c(observations, -0.2)))
   set.seed(124)
-  result <- bridge_sampler(fit, bridge_model = realized, silent = TRUE)
-  expect_lt(abs(result$logml - dnorm(0.3, offset, sqrt(2), log = TRUE)), 0.04)
+  result <- bridge_sampler(fit, bridge_model = replacement, silent = TRUE)
+  exact <- mvtnorm::dmvnorm(observations, mean = rep(0.2, 2), sigma = diag(2) + 1, log = TRUE)
+  expect_lt(abs(result$logml - exact), 0.04)
+  shifted <- jags_test_model(alternative, list(y = c(observations + 1, -0.2)))
+  expect_error(bridge_sampler(fit, bridge_model = shifted), "observed data for y")
 })
 
 test_that("a collapsed density uses the retained coordinates of multiple chains", {
@@ -450,4 +461,44 @@ test_that("a mean-times-concentration Dirichlet hierarchy has the expected evide
   # probability m[y]. The cross-moment of the parent Dirichlet is known.
   truth <- log(a[2] * a[3] / (sum(a) * (sum(a) + 1)))
   expect_lt(abs(answer$logml - truth), .08)
+})
+
+test_that("a Dirichlet regression accepts finite inner-product predictors", {
+  X <- rbind(c(1, -1), c(1, 1))
+  y <- c(1L, 2L)
+  model <- jags_test_model("model {
+    for (k in 1:2) { for (j in 1:2) { B[j,k] ~ dnorm(0, 4) } }
+    for (i in 1:2) {
+      for (k in 1:2) { log(alpha[i,k]) <- inprod(B[,k], X[i,]) }
+      p[i,1:2] ~ ddirch(alpha[i,])
+      y[i] ~ dcat(p[i,])
+    }
+  }", list(X = X, y = y))
+  score <- jags_log_posterior(model)
+  nodes <- Filter(function(n) n$dist == "ddirch", attr(score, "nodes"))
+  expect_length(nodes, 2L)
+  expect_true(all(vapply(nodes, function(n) n$fixed_face, logical(1))))
+  B <- cbind(c(-.2, .5), c(.4, -.1))
+  p <- rbind(c(.4, .6), c(.2, .8))
+  point <- setNames(c(B, p), c("B[1,1]", "B[2,1]", "B[1,2]", "B[2,2]",
+                                "p[1,1]", "p[2,1]", "p[1,2]", "p[2,2]"))
+  alpha <- exp(X %*% B)
+  expected <- sum(dnorm(B, sd = .5, log = TRUE)) + sum(lgamma(rowSums(alpha))) -
+    sum(lgamma(alpha)) + sum((alpha - 1) * log(p)) + sum(log(p[cbind(1:2, y)]))
+  expect_equal(score(point), expected, tolerance = 1e-12)
+  point["B[1,1]"] <- -1000
+  expect_error(score(point), "simplex face|concentration")
+
+  # With g = 0 the log predictor can be -Inf, so its exponential can have
+  # an atom at zero. The same dot product cannot certify this simplex face.
+  gated <- jags_test_model("model {
+    g ~ dbern(.75)
+    B[1] <- log(g)
+    B[2] <- 0
+    log(alpha[1]) <- inprod(B[], x[])
+    alpha[2] <- 1
+    p[1:2] ~ ddirch(alpha)
+    y ~ dcat(p)
+  }", list(x = c(1, 1), y = 2L))
+  expect_error(bridge_sampler(gated), "fixed simplex face")
 })

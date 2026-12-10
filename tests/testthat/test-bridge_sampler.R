@@ -1,6 +1,33 @@
 
 context('basic bridge sampling behavior normal')
 
+test_that("a callback argument can be a prefix of log_posterior", {
+  x <- cbind(mu = qnorm(((1:60) - 0.5) / 60))
+  lp <- function(s, data, log) dnorm(s, log = log)
+  reference <- function(s, data) dnorm(s, log = TRUE)
+  for (method in c("normal", "warp3")) {
+    set.seed(418)
+    with_arg <- bridge_sampler(x, log_posterior = lp, data = NULL, log = TRUE,
+                               lb = c(mu = -Inf), ub = c(mu = Inf),
+                               method = method, silent = TRUE)
+    set.seed(418)
+    expected <- bridge_sampler(x, log_posterior = reference, data = NULL,
+                               lb = c(mu = -Inf), ub = c(mu = Inf),
+                               method = method, silent = TRUE)
+    expect_equal(with_arg, expected)
+  }
+})
+
+test_that("a character callback can share a name with an evaluator helper", {
+  rows <- function(s, data) dnorm(s, log = TRUE)
+  evaluator <- bridgesampling:::.bridge_evaluator(
+    log_posterior = "rows", data = NULL, lb = c(mu = -Inf), ub = c(mu = Inf),
+    transTypes = c(mu = "unbounded"), param_types = "real", cores = 1L
+  )
+  on.exit(evaluator$close())
+  expect_equal(evaluator$evaluate(cbind(trans_mu = 1:3)), dnorm(1:3, log = TRUE))
+})
+
 test_that("bridge sampler matches anlytical value normal example", {
 
   # library(bridgesampling)

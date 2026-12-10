@@ -131,8 +131,10 @@ jags_log_posterior <- function(model) {
 #' present. A finite discrete state summed out exactly needs no draws.
 #' @param bridge_model The compiled model to evaluate. An explicitly supplied
 #' alternative asserts that these draws have its posterior distribution and the
-#' same evidence. For example, an equivalent model can integrate out Gaussian
-#' random effects exactly and use only draws of the remaining parameters.
+#' same evidence. Shared observations are checked against the fitted model or
+#' the known outcomes in a saved runjags input dump. For example, an equivalent
+#' model can integrate out Gaussian random effects exactly and use only draws
+#' of the remaining parameters.
 #' @param discrete Optional named list of contiguous integer vectors covering
 #' the complete support of individual discrete cells. Fixed finite scalar
 #' supports are inferred. Fixed-size multinomial counts are summed over the
@@ -195,19 +197,7 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
   method <- match.arg(method, c("normal", "warp3"))
   backend <- .jags_prepare(bridge_model)
   if (!identical(bridge_model, samples)) {
-    # A different factorization or different variable names can be equivalent.
-    # Check observations that can be compared directly across the two graphs.
-    original <- samples$data()
-    replacement <- backend$spec$observed
-    outcomes <- unique(sub("\\[.*$", "", names(backend$plan$observations)))
-    for (name in intersect(outcomes, intersect(names(original), names(replacement)))) {
-      a <- original[[name]]
-      b <- replacement[[name]]
-      if (identical(dim(a), dim(b)) && length(a) == length(b) &&
-          !identical(as.double(a), as.double(b))) {
-        .jags_stop("The evaluator and the fitted model disagree on observed data for ", name, ".")
-      }
-    }
+    .jags_check_observations(samples, backend)
   }
   coordinates <- .jags_coordinates(backend$plan$nodes, discrete, max_states, transform)
   raw_score <- .jags_scorer(backend$spec, backend$dll$path, backend$plan,
@@ -256,6 +246,35 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
             class = c("jags_bridge_callback", "function"))
 }
 
+.jags_check_observations <- function(fit, backend) {
+  archived <- inherits(fit, "runjags")
+  original <- if (archived) runjags::list.format(fit[["data"]]) else fit$data()
+  replacement <- backend$spec$observed
+  factors <- backend$plan$observations
+  variables <- sub("\\[.*$", "", names(factors))
+  labels <- function(name, x) {
+    rjags::expand.name(name, if (is.null(dim(x))) length(x) else dim(x))
+  }
+  for (name in intersect(variables, intersect(names(original), names(replacement)))) {
+    a <- original[[name]]
+    b <- replacement[[name]]
+    # Different factorizations can use different array shapes.
+    if (!identical(dim(a), dim(b)) || length(a) != length(b) ||
+        identical(as.double(a), as.double(b))) next
+    if (archived) {
+      # An input dump can omit generated values or mix observed cells with
+      # fixed design inputs in the same array. Compare known outcome cells.
+      changed <- which(!is.na(a) & !is.na(b) & a != b)
+      if (!length(changed)) next
+      changed <- labels(name, a)[changed]
+      nodes <- factors[variables == name]
+      observed <- Map(function(node, x) labels(node, x)[!is.na(x)], names(nodes), nodes)
+      if (!any(changed %in% unlist(observed, use.names = FALSE))) next
+    }
+    .jags_stop("The evaluator and the fitted model disagree on observed data for ", name, ".")
+  }
+}
+
 .jags_wrapper_bridge <- function(fit, forward, packages, ..., bridge_model = NULL) {
   runjags <- inherits(fit, "runjags")
   original <- if (runjags) fit[["method.options"]][["rjags"]] else fit[["model"]]
@@ -263,13 +282,13 @@ bridge_sampler.jags <- function(samples, draws = NULL, ..., bridge_model = sampl
     bridge_model <- if (runjags && !inherits(original, "jags")) {
       .jags_runjags_model(fit, packages)
     } else original
+  } else if (runjags && !inherits(original, "jags")) {
+    original <- fit
   }
   if (!inherits(bridge_model, "jags")) {
     .jags_stop("The fit has no compiled JAGS model. Supply bridge_model or a log_posterior callback.")
   }
-  # With a live graph, bridge_sampler.jags checks shared observations against
-  # the proposed evaluator. File-based fits can supply a realized-data model.
-  if (!inherits(original, "jags")) original <- bridge_model
+  if (!inherits(original, c("jags", "runjags"))) original <- bridge_model
   draws <- if (runjags) {
     # as.runjags.jags() may record an absent mutation as NA rather than NULL.
     coda::as.mcmc.list(fit, add.mutate = !identical(fit$summary.pars$mutate, NA))

@@ -287,8 +287,10 @@ present. A finite discrete state summed out exactly needs no draws.}
 
 \item{bridge_model}{The compiled model to evaluate. An explicitly supplied
 alternative asserts that these draws have its posterior distribution and the
-same evidence. For example, an equivalent model can integrate out Gaussian
-random effects exactly and use only draws of the remaining parameters.}
+same evidence. Shared observations are checked against the fitted model or
+the known outcomes in a saved runjags input dump. For example, an equivalent
+model can integrate out Gaussian random effects exactly and use only draws
+of the remaining parameters.}
 
 \item{discrete}{Optional named list of contiguous integer vectors covering
 the complete support of individual discrete cells. Fixed finite scalar

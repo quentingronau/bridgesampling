@@ -6,6 +6,7 @@
 #include <graph/LinkNode.h>
 #include <graph/ScalarLogicalNode.h>
 #include <graph/StochasticNode.h>
+#include <graph/VectorLogicalNode.h>
 #include <graph/VSLogicalNode.h>
 #include <matrix/lapack.h>
 #include <model/BUGSModel.h>
@@ -90,6 +91,17 @@ Sign classify_cell(const Node *node, unsigned long at, SignCache &cache) {
         if (link->linkName() == "log" && cell_sign(parents.at(0), 0, cache) != Sign::unknown)
             return Sign::positive;
         return Sign::unknown;
+    }
+    // The JAGS inner product maps two finite vectors to a finite real
+    // predictor. Check every component, including slices of coefficient
+    // arrays, before using that property beneath a log link.
+    if (dynamic_cast<const VectorLogicalNode *>(node) && node->length() == 1 &&
+        parents.size() == 2 && parents[0]->length() == parents[1]->length() &&
+        node->deparse({"a", "b"}) == "(inprod(a,b))") {
+        for (const Node *p : parents)
+            for (unsigned long j = 0; j < p->length(); ++j)
+                if (cell_sign(p, j, cache) == Sign::unknown) return Sign::unknown;
+        return Sign::finite;
     }
     // VSLogicalNode applies the scalar operator elementwise, broadcasting
     // length-one parents. Arbitrary vector or array functions need not.

@@ -60,7 +60,7 @@
   e <- as.brob(exp(1))
 
   evaluator <- .bridge_evaluator(
-    log_posterior, ..., data = data, lb = lb, ub = ub, transTypes = transTypes,
+    log_posterior = log_posterior, ..., data = data, lb = lb, ub = ub, transTypes = transTypes,
     param_types = param_types, cores = cores, packages = packages,
     varlist = varlist, envir = envir, rcppFile = rcppFile
   )

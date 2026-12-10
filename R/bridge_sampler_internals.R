@@ -264,7 +264,12 @@
     stop("cores must be a positive integer.", call. = FALSE)
   }
   cl <- NULL
-  rows <- function(x) apply(x, 1L, log_posterior, data = data, ...)
+  # Resolve names before installing local helpers. Under PSOCK an Rcpp
+  # function may only exist on the worker, so leave that lookup to the worker.
+  if (cores == 1 || .Platform$OS.type == "unix") {
+    callback <- match.fun(log_posterior)
+  }
+  rows <- function(x) apply(x, 1L, callback, data = data, ...)
   if (cores > 1 && .Platform$OS.type == "unix") {
     score_rows <- function(x) {
       parts <- parallel::mclapply(
