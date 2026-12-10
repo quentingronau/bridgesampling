@@ -147,7 +147,9 @@
     }
     if (node$dist %in% c("ddirch", "ddirich")) {
       if (!node$fixed_support && !isTRUE(node$fixed_face)) {
-        .jags_stop("Cannot establish a fixed simplex face for ", node$name, ". Supply a transform.")
+        .jags_stop("Cannot establish a fixed simplex face for ", node$name, ". ",
+                   "Supply a transform for a known fixed face, or an equivalent ",
+                   "marginalized model if the face can change.")
       }
       active <- which(!node$observed & node$upper > 0)
       mass <- 1 - sum(node$value[node$observed])

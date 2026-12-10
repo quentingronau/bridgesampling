@@ -376,3 +376,27 @@ test_that("a positive hierarchical concentration preserves the Dirichlet face", 
   expect_false(Filter(function(x) x$dist == "ddirch", nodes)[[1L]]$fixed_face)
   expect_error(bridgesampling:::.jags_coordinates(nodes, NULL, 16L), "fixed simplex face")
 })
+
+test_that("a mean-times-concentration Dirichlet hierarchy has the expected evidence", {
+  a <- c(8, 12, 20)
+  model <- jags_test_model("model {
+    m[1:3] ~ ddirch(a[])
+    conc ~ dgamma(12,1)
+    for (k in 1:3) { alpha[k] <- conc * m[k] }
+    for (j in 1:2) {
+      p[j,1:3] ~ ddirch(alpha[])
+      y[j] ~ dcat(p[j,1:3])
+    }
+  }", list(a = a, y = c(2L, 3L)))
+  nodes <- attr(jags_log_posterior(model), "nodes")
+  expect_true(all(vapply(Filter(function(n) n$dist == "ddirch", nodes),
+                         function(n) n$fixed_face || n$fixed_support, logical(1))))
+  stats::update(model, 500L, progress.bar = "none")
+  draws <- rjags::coda.samples(model, c("m", "conc", "p"), n.iter = 5000L)
+  set.seed(4721)
+  answer <- bridge_sampler(model, draws, silent = TRUE)
+  # Conditional on m the two observations are independent and each has
+  # probability m[y]. The cross-moment of the parent Dirichlet is known.
+  truth <- log(a[2] * a[3] / (sum(a) * (sum(a) + 1)))
+  expect_lt(abs(answer$logml - truth), .08)
+})

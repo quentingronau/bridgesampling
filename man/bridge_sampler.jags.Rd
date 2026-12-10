@@ -112,6 +112,9 @@ distributions implemented by loaded JAGS modules.
 \details{
 By default, scalar bounds, full-rank real arrays, individual
 Dirichlet simplexes and Wishart matrices have automatic coordinate mappings.
+A Dirichlet concentration can be stochastic when its zero components are
+structurally fixed, including in an ordinary mean-times-concentration model.
+More general expressions with a known fixed face can use a custom transform.
 For full-rank variables with parent-dependent bounds, proposals on the
 original scale are checked at the proposed parents. Unsupported geometry
 requires an explicit mapping or an equivalent evaluator model. The adapter

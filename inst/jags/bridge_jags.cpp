@@ -4,7 +4,9 @@
 #include <graph/AggNode.h>
 #include <graph/DeterministicNode.h>
 #include <graph/LinkNode.h>
+#include <graph/ScalarLogicalNode.h>
 #include <graph/StochasticNode.h>
+#include <graph/VSLogicalNode.h>
 #include <matrix/lapack.h>
 #include <model/BUGSModel.h>
 #include <model/NodeArraySubset.h>
@@ -29,34 +31,104 @@ using namespace jags;
 using std::string;
 using std::vector;
 
-// A Dirichlet face depends only on which shapes are identically zero.
-// Inspect the source of each shape, including slices and repeated aliases.
-bool fixed_dirichlet_face(const StochasticNode *p) {
-    const Node *shape = p->parents().at(0);
-    for (unsigned long j = 0; j < p->length(); ++j) {
-        const Node *source = shape;
-        unsigned long at = j;
-        if (const AggNode *a = dynamic_cast<const AggNode *>(shape)) {
-            source = a->parents().at(j);
-            at = a->offsets().at(j);
+// Qualities of a coordinate over its declared support, up to sets of measure
+// zero. Only a fixed zero or a strictly positive shape establishes a face.
+enum class Sign { unknown, finite, zero, positive, negative };
+using SignCache = std::map<const Node *, std::map<unsigned long, Sign> >;
+
+Sign negate(Sign x) {
+    if (x == Sign::positive) return Sign::negative;
+    if (x == Sign::negative) return Sign::positive;
+    return x;
+}
+
+Sign combine(char op, Sign x, Sign y) {
+    if (x == Sign::unknown || y == Sign::unknown) return Sign::unknown;
+    if (op == '+' || op == '-') {
+        if (op == '-') y = negate(y);
+        if (x == Sign::zero) return y;
+        if (y == Sign::zero || x == y) return x;
+        return Sign::finite;
+    }
+    if (op == '/' && (y == Sign::zero || y == Sign::finite)) return Sign::unknown;
+    if (x == Sign::zero || y == Sign::zero) return Sign::zero;
+    if (x == Sign::finite || y == Sign::finite) return Sign::finite;
+    return x == y ? Sign::positive : Sign::negative;
+}
+
+Sign cell_sign(const Node *node, unsigned long at, SignCache &cache);
+
+Sign classify_cell(const Node *node, unsigned long at, SignCache &cache) {
+    if (node->isFixed() || node->isObserved(at)) {
+        double x = node->value(0)[at];
+        if (!R_FINITE(x)) return Sign::unknown;
+        return x == 0 ? Sign::zero : (x > 0 ? Sign::positive : Sign::negative);
+    }
+    const auto &parents = node->parents();
+    if (const AggNode *a = dynamic_cast<const AggNode *>(node))
+        return cell_sign(parents.at(at), a->offsets().at(at), cache);
+    if (const StochasticNode *s = dynamic_cast<const StochasticNode *>(node)) {
+        const string &dist = s->distribution()->name();
+        if (dist == "ddirch") {
+            Sign shape = cell_sign(parents.at(0), at, cache);
+            return (shape == Sign::zero || shape == Sign::positive) ? shape : Sign::finite;
         }
-        if (source->isFixed() || source->isObserved(at)) continue;
-        // exp of a finite primitive coordinate is strictly positive.
-        const LinkNode *link = dynamic_cast<const LinkNode *>(source);
-        if (!(link && link->linkName() == "log" && link->parents().at(0)->isStochastic())) {
-            const StochasticNode *s = dynamic_cast<const StochasticNode *>(source);
-            if (!s || s->length() != 1 || !isSupportFixed(s)) return false;
-            // These scalar laws have densities with no atom at zero, even
-            // when zero is the declared lower endpoint (including truncation).
-            static const std::set<string> continuous = {"dgamma", "dlnorm", "dexp", "dchisqr",
-                "dweib", "df", "dbeta", "dnorm", "dt", "dunif"};
-            if (!continuous.count(s->distribution()->name())) return false;
+        // These laws have densities with no atom at zero, including after
+        // truncation. Never infer a sign from one sampled value.
+        static const std::set<string> continuous = {"dgamma", "dlnorm", "dexp", "dchisqr",
+            "dweib", "df", "dbeta", "dnorm", "dt", "dunif"};
+        if (s->length() == 1 && continuous.count(dist) && isSupportFixed(s)) {
             double lo, hi;
             s->support(&lo, &hi, 1, 0);
-            if (!(lo >= 0 && hi > lo)) return false;
+            if (lo >= 0 && hi > lo) return Sign::positive;
+            if (hi <= 0 && hi > lo) return Sign::negative;
         }
-        if (!(source->value(0)[at] > 0) || !R_FINITE(source->value(0)[at]))
-            throw std::runtime_error("Initialize the Dirichlet concentration inside its positive support");
+        // Primitive proposals are required to be finite.
+        return Sign::finite;
+    }
+    if (const LinkNode *link = dynamic_cast<const LinkNode *>(node)) {
+        if (link->linkName() == "log" && cell_sign(parents.at(0), 0, cache) != Sign::unknown)
+            return Sign::positive;
+        return Sign::unknown;
+    }
+    // VSLogicalNode applies the scalar operator elementwise, broadcasting
+    // length-one parents. Arbitrary vector or array functions need not.
+    if (!dynamic_cast<const ScalarLogicalNode *>(node) && !dynamic_cast<const VSLogicalNode *>(node))
+        return Sign::unknown;
+    if (parents.empty()) return Sign::unknown;
+    string expr = node->deparse(vector<string>(parents.size(), "x"));
+    auto argument = [&](size_t i) {
+        const Node *p = parents[i];
+        return cell_sign(p, p->length() == 1 ? 0 : at, cache);
+    };
+    if (expr == "(-x)") return negate(argument(0));
+    if (parents.size() < 2) return Sign::unknown;
+    for (char op : string("+*-/")) {
+        string pattern = "(x";
+        for (size_t i = 1; i < parents.size(); ++i) { pattern += op; pattern += 'x'; }
+        if (expr != pattern + ")") continue;
+        Sign x = argument(0);
+        for (size_t i = 1; i < parents.size(); ++i) x = combine(op, x, argument(i));
+        return x;
+    }
+    return Sign::unknown;
+}
+
+Sign cell_sign(const Node *node, unsigned long at, SignCache &cache) {
+    auto &cells = cache[node];
+    auto found = cells.find(at);
+    if (found != cells.end()) return found->second;
+    return cells[at] = classify_cell(node, at, cache);
+}
+
+bool fixed_dirichlet_face(const StochasticNode *p, SignCache &cache) {
+    const Node *shape = p->parents().at(0);
+    for (unsigned long j = 0; j < p->length(); ++j) {
+        Sign sign = cell_sign(shape, j, cache);
+        if (sign != Sign::positive && sign != Sign::zero) return false;
+        double value = shape->value(0)[j];
+        if (!R_FINITE(value) || (sign == Sign::positive ? value <= 0 : value != 0))
+            throw std::runtime_error("Dirichlet concentration is not representable on its declared face");
     }
     return true;
 }
@@ -272,7 +344,7 @@ void module_metadata(const Model &model, SEXP out) {
     UNPROTECT(1);
 }
 
-SEXP describe(const Block &b) {
+SEXP describe(const Block &b, SignCache &cache) {
     SEXP out = PROTECT(named_list({"name","dist","labels","aliases","dim","observed",
                                    "value","lower","upper","fixed_support","full_rank","discrete","fixed_face"}));
     SET_VECTOR_ELT(out, 0, Rf_mkString(b.name.c_str()));
@@ -304,7 +376,7 @@ SEXP describe(const Block &b) {
     SET_VECTOR_ELT(out, 10, Rf_ScalarLogical(b.node->distribution()->fullRank()));
     SET_VECTOR_ELT(out, 11, Rf_ScalarLogical(b.discrete));
     SET_VECTOR_ELT(out, 12, Rf_ScalarLogical(b.dist == "ddirch"
-        ? b.fixed_support || fixed_dirichlet_face(b.node) : NA_LOGICAL));
+        ? b.fixed_support || fixed_dirichlet_face(b.node, cache) : NA_LOGICAL));
     UNPROTECT(5);
     return out;
 }
@@ -348,6 +420,19 @@ bool valid_value(const Block &b) {
 double score(Plan &p, const double *values, const double *lo, const double *hi) {
     double total = 0;
     for (const Step &s : p.steps) {
+        if (s.block >= 0) {
+            const Block &b = p.blocks[s.block];
+            if (!b.structural_zero.empty() && !b.fixed_support) {
+                const double *shape = b.node->parents().at(0)->value(0);
+                for (size_t j = 0; j < b.structural_zero.size(); ++j) {
+                    if (!R_FINITE(shape[j]))
+                        throw std::runtime_error("Non-finite Dirichlet concentration at " + b.name);
+                    if (shape[j] < 0) return R_NegInf;
+                    if (b.structural_zero[j] != (shape[j] == 0))
+                        throw std::runtime_error("The Dirichlet simplex face changes with the parameters at " + b.name);
+                }
+            }
+        }
         if (!s.node->checkParentValues(0)) return R_NegInf;
         if (!s.stochastic) {
             static_cast<DeterministicNode *>(s.node)->deterministicSample(0);
@@ -360,9 +445,6 @@ double score(Plan &p, const double *values, const double *lo, const double *hi) 
             // particular parent state. Refresh it before testing a proposal.
             if (!b.fixed_support || b.dist == "dmulti") {
                 b.node->support(b.lower.data(), b.upper.data(), b.node->length(), 0);
-                for (size_t j = 0; j < b.structural_zero.size(); ++j)
-                    if (b.structural_zero[j] != (b.upper[j] == 0))
-                        throw std::runtime_error("The Dirichlet simplex face changes with the parameters at " + b.name);
             }
             for (size_t i = 0; i < b.free.size(); ++i)
                 check_cover(b, b.free[i], b.start + i, lo, hi);
@@ -406,8 +488,9 @@ extern "C" SEXP bs_jags_plan(SEXP console_ptr) {
         Plan *plan = p.release();
         SET_VECTOR_ELT(out, 0, ptr);
         SEXP nodes = PROTECT(Rf_allocVector(VECSXP, plan->blocks.size()));
+        SignCache cache;
         for (size_t i = 0; i < plan->blocks.size(); ++i)
-            SET_VECTOR_ELT(nodes, i, describe(plan->blocks[i]));
+            SET_VECTOR_ELT(nodes, i, describe(plan->blocks[i], cache));
         SET_VECTOR_ELT(out, 1, nodes);
         vector<string> names;
         for (const StochasticNode *s : plan->observations)
