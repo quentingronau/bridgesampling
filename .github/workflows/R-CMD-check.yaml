@@ -21,7 +21,8 @@ jobs:
         config:
           - {os: macos-latest,   r: 'release'}
           - {os: windows-latest, r: 'release'}
-          - {os: ubuntu-latest,   r: 'devel', http-user-agent: 'release'}
+          # rstanarm 2.32.2 needs Eigen 3 when built from source on R-devel.
+          - {os: ubuntu-latest,   r: 'devel', http-user-agent: 'release', eigen: 'RcppEigen@0.3.4.0.2'}
           - {os: ubuntu-latest,   r: 'release'}
           - {os: ubuntu-latest,   r: 'oldrel-1'}
 
@@ -41,6 +42,8 @@ jobs:
           http-user-agent: ${{ matrix.config.http-user-agent }}
           use-public-rspm: true
 
+      - uses: ./.github/actions/setup-jags
+
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           dependencies: NA
@@ -58,22 +61,32 @@ jobs:
             stan-dev/cmdstanr
             testthat
             Rcpp
-            RcppEigen
+            ${{ matrix.config.eigen || 'RcppEigen' }}
             BH
             R2jags
             rjags
             runjags
-            knitr
             BayesFactor
             rstan
             rstanarm
             nimble
             MCMCpack
 
+      - name: Verify the JAGS runtime
+        shell: Rscript {0}
+        run: |
+          stopifnot(packageVersion("rjags") >= "5-5", rjags::jags.version() == "5.0.2",
+                    requireNamespace("R2jags"), requireNamespace("runjags"))
+          model <- rjags::jags.model(textConnection("model { x ~ dnorm(0, 1) }"), quiet = TRUE)
+          stopifnot(inherits(model, "jags"))
+
       - name: Build Cmdstan
         run: |
           cmdstanr::check_cmdstan_toolchain(fix = TRUE)
-          cmdstanr::install_cmdstan(cores = parallel::detectCores())
+          # Keep the two Stan Math runtimes independent on Linux with GCC (cmdstanr#1327).
+          cpp_options <- list()
+          if (Sys.info()[["sysname"]] == "Linux") cpp_options <- list("CXXFLAGS += -fno-gnu-unique")
+          cmdstanr::install_cmdstan(cores = parallel::detectCores(), cpp_options = cpp_options)
         shell: Rscript {0}
 
       - uses: r-lib/actions/check-r-package@v2

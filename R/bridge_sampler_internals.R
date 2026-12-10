@@ -121,6 +121,9 @@
   colnames(theta) <- stringr::str_sub(colnames(theta), 7)
   cn <- colnames(theta)
   names(theta_types) <- cn
+  if (all(theta_types == "real") && all(lb[cn] == -Inf) && all(ub[cn] == Inf)) {
+    return(theta)
+  }
 
   # Because the simplex transform must be done on all simplex parameters at
   # once, do it before the loop. This transformation follows the Stan reference
@@ -183,6 +186,9 @@
 .logJacobian <- function(theta_t, transTypes, lb, ub) {
   ### compute log of Jacobian
 
+  if (all(transTypes == "unbounded")) {
+    return(numeric(nrow(theta_t)))
+  }
   logJ <- matrix(nrow = nrow(theta_t), ncol = ncol(theta_t))
   cn <- stringr::str_sub(colnames(theta_t), 7)
 
@@ -232,6 +238,92 @@
   }
 
   return(.rowSums(logJ, m = nrow(logJ), n = ncol(logJ)))
+}
+
+.bridge_proposal_cov <- function(draws, log_posterior) {
+  # A dependent JAGS coordinate needs a different parameterization. Diagnose
+  # it before nearPD adjusts the proposal covariance.
+  if (inherits(log_posterior, "jags_bridge_callback")) {
+    standardized <- scale(draws)
+    if (nrow(draws) <= ncol(draws) || any(!is.finite(standardized)) ||
+        qr(standardized, tol = .Machine$double.eps * max(dim(draws)))$rank < ncol(draws)) {
+      .jags_stop("The posterior draws used to fit the bridge proposal do not span ",
+                 ncol(draws), " independent coordinates.")
+    }
+  }
+  as.matrix(nearPD(cov(draws))$mat)
+}
+
+# Score rows in bridge coordinates using the same transformations and worker
+# setup for both methods. A socket cluster lives for all bridge repetitions.
+.bridge_evaluator <- function(log_posterior, ..., data, lb, ub, transTypes,
+                              param_types, cores, packages = NULL, varlist = NULL,
+                              envir = .GlobalEnv, rcppFile = NULL) {
+  if (!is.numeric(cores) || length(cores) != 1L || !is.finite(cores) ||
+      cores < 1 || cores != floor(cores)) {
+    stop("cores must be a positive integer.", call. = FALSE)
+  }
+  cl <- NULL
+  # Resolve names before installing local helpers. Under PSOCK an Rcpp
+  # function may only exist on the worker, so leave that lookup to the worker.
+  if (cores == 1 || .Platform$OS.type == "unix") {
+    callback <- match.fun(log_posterior)
+  }
+  rows <- function(x) apply(x, 1L, callback, data = data, ...)
+  if (cores > 1 && .Platform$OS.type == "unix") {
+    score_rows <- function(x) {
+      parts <- parallel::mclapply(
+        .split_matrix(x, min(cores, nrow(x))),
+        function(chunk) tryCatch(rows(chunk), error = identity),
+        mc.preschedule = FALSE, mc.cores = cores
+      )
+      for (part in parts) {
+        if (inherits(part, "error")) stop(part)
+        if (inherits(part, "try-error")) stop(as.character(part), call. = FALSE)
+        if (is.null(part)) stop("A fork worker returned no log densities.", call. = FALSE)
+      }
+      unlist(parts)
+    }
+  } else if (cores > 1) {
+    cl <- parallel::makeCluster(cores, useXDR = FALSE)
+    on.exit(parallel::stopCluster(cl)) # also clean up if worker setup fails
+    for (package in packages) {
+      parallel::clusterCall(cl, "require", package = package, character.only = TRUE)
+    }
+    parallel::clusterExport(cl, varlist = varlist, envir = envir)
+    if (!is.null(rcppFile)) {
+      parallel::clusterCall(cl, "require", package = "Rcpp", character.only = TRUE)
+      parallel::clusterExport(cl, "rcppFile", envir = environment())
+      parallel::clusterEvalQ(cl, Rcpp::sourceCpp(file = rcppFile))
+    } else if (is.character(log_posterior)) {
+      parallel::clusterExport(cl, varlist = log_posterior, envir = envir)
+    }
+    score_rows <- function(x) {
+      parallel::parRapply(cl = cl, x = x, log_posterior, data = data, ...)
+    }
+  } else {
+    score_rows <- rows
+  }
+
+  evaluate <- function(draws, fit = NULL) {
+    # JAGS requires finite scores on all retained draws. Reflected and
+    # proposal draws may have zero density. Score the two posterior halves
+    # together, then keep the held-out half for the bridge iteration.
+    check <- !is.null(fit) && inherits(log_posterior, "jags_bridge_callback")
+    points <- if (check) rbind(fit, draws) else draws
+    scores <- score_rows(.invTransform2Real(points, lb, ub, param_types))
+    if (check) {
+      if (any(!is.finite(scores))) {
+        .jags_stop("A retained posterior draw has non-finite JAGS density. ",
+                   "Check the model, parameterization and monitored values.")
+      }
+      scores <- scores[nrow(fit) + seq_len(nrow(draws))]
+    }
+    scores + .logJacobian(draws, transTypes, lb, ub)
+  }
+  close <- function() if (!is.null(cl)) parallel::stopCluster(cl)
+  on.exit(NULL) # ownership passes to the calling bridge method
+  list(evaluate = evaluate, close = close)
 }
 
 .split_matrix <- function(matrix, cores) {

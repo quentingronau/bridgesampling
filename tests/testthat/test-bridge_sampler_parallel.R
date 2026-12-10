@@ -1,6 +1,20 @@
 
 context('basic bridge sampling behavior normal parallel')
 
+test_that("a failing fork worker reports the callback's diagnostic", {
+  testthat::skip_on_os("windows")
+  x <- cbind(mu = seq(-1, 1, length.out = 40))
+  callback <- function(s, data) stop("invalid model-specific argument")
+  for (method in c("normal", "warp3")) {
+    expect_error(
+      bridge_sampler(x, log_posterior = callback, data = NULL,
+                     lb = c(mu = -Inf), ub = c(mu = Inf),
+                     method = method, cores = 2L, silent = TRUE),
+      "invalid model-specific argument"
+    )
+  }
+})
+
 test_that("bridge sampler matches anlytical value normal example", {
 
   testthat::skip_on_cran()

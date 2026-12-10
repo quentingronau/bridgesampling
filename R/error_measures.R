@@ -7,6 +7,7 @@
 #' @details Computes error measures for marginal likelihood bridge sampling estimates. The approximate errors for a \code{bridge_object} of class \code{"bridge"} that has been obtained with \code{method = "normal"} and \code{repetitions = 1} are based on Fruehwirth-Schnatter (2004).
 #' Not applicable in case the object of class \code{"bridge"} has been obtained with \code{method = "warp3"} and \code{repetitions = 1}.
 #' To assess the uncertainty of the estimate in this case, it is recommended to run the \code{"warp3"} procedure multiple times.
+#' A result evaluated with \code{method = "exact"} has zero Monte Carlo error.
 #' @return If \code{bridge_object} is of class \code{"bridge"} and has been obtained with \code{method = "normal"} and \code{repetitions = 1}, returns a list with components:
 #' \itemize{
 #'  \item \code{re2}: approximate relative mean-squared error for marginal likelihood estimate.
@@ -36,6 +37,9 @@ error_measures <- function(bridge_object, ...) {
 #' @rdname error_measures
 #' @export
 error_measures.bridge <- function(bridge_object, ...) {
+  if (bridge_object$method == "exact") {
+    return(list(re2 = 0, cv = 0, percentage = "0%"))
+  }
   if (bridge_object$method == "warp3") {
     stop(paste0(
       "error_measures not implemented for warp3 method with",

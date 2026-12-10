@@ -1,17 +1,22 @@
 #'Computes log marginal likelihood via bridge sampling.
 #'@title Log Marginal Likelihood via Bridge Sampling
 #'@name bridge_sampler
-#'@param samples an \code{mcmc.list} object, a fitted \code{stanfit} object, a
-#'  \code{stanreg} object, an \code{rjags} object, a \code{runjags} object, or a
-#'  \code{matrix} with posterior samples (\code{colnames} need to correspond to
-#'  parameter names in \code{lb} and \code{ub})  with posterior samples.
+#'@param samples A fitted \code{stanfit}, \code{stanreg}, \code{rjags}
+#'  (R2jags), or \code{runjags} object, or posterior draws in a matrix,
+#'  \code{mcmc}, or \code{mcmc.list}. For draws from
+#'  \code{rjags::coda.samples()}, supply the compiled model as \code{jags_model}.
+#'  A compiled \code{jags} model with separate \code{draws} is also accepted.
+#'  For a manual \code{log_posterior}, draw column names must match the
+#'  parameter names in \code{lb} and \code{ub}.
 #'@param log_posterior function or name of function that takes a parameter
 #'  vector and the \code{data} as input and returns the log of the unnormalized
 #'  posterior density (i.e., a scalar value). If the function name is passed,
 #'  the function should exist in the \code{.GlobalEnv}. For special behavior if
 #'  \code{cores > 1} see \code{Details}.
-#'@param ... additional arguments passed to \code{log_posterior}. Ignored for
-#'  the \code{stanfit} and \code{stanreg} methods.
+#'@param ... Additional arguments passed to a supplied \code{log_posterior}.
+#'  With automatic JAGS evaluation, \code{jags_model}, \code{discrete},
+#'  \code{max_states}, and \code{transform} can be supplied by name.
+#'  Ignored for the \code{stanfit} and \code{stanreg} methods.
 #'@param data data object which is used in \code{log_posterior}.
 #'@param stanfit_model for the \code{stanfit} method, an additional object of
 #'  class \code{"stanfit"} with the same model as \code{samples}, which will be
@@ -140,6 +145,9 @@
 #'    \item \code{mcse_logml}: numeric vector of Monte Carlo standard errors
 #'          on the log-scale (Micaletto & Vehtari, 2025), one per repetition.
 #' }
+#'  For a compiled JAGS model with no continuous bridge coordinates, the single
+#'  \code{"bridge"} result contains the exact log evidence with \code{method = "exact"},
+#'  zero iterations and zero Monte Carlo error.
 #'@section Warning: Note that the results depend strongly on the parameter
 #'  priors. Therefore, it is strongly advised to think carefully about the
 #'  priors before calculating marginal likelihoods. For example, the prior
@@ -157,6 +165,7 @@
 #'  by Jiaqing Guo, Jonah Gabry, and Ben Goodrich. Ben Goodrich added the
 #'  \code{stanreg} method. Kees Mulder added methods for simplex and circular
 #'  variables. Giorgio Micaletto and Aki Vehtari added the \code{CmdStanMCMC} method (for \code{cmdstanr}) and calculation of the Monte Carlo Standard Error (MCSE).
+#'  \enc{František Bartoš}{Frantisek Bartos} contributed the compiled JAGS interface.
 #'@references
 #'  Gronau, Q. F., Singmann, H., & Wagenmakers, E.-J. (2020). bridgesampling: An
 #'  R Package for Estimating Normalizing Constants. \emph{Journal of Statistical
@@ -408,6 +417,15 @@ bridge_sampler.mcmc.list <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
+  if (.jags_requested(log_posterior, names(substitute(list(...))))) {
+    return(.jags_bridge_input(
+      samples, log_posterior, list(...), data = data, lb = lb, ub = ub,
+      rcppFile = rcppFile, param_types = if (!missing(param_types)) param_types,
+      packages = packages, repetitions = repetitions, method = method, cores = cores,
+      use_neff = use_neff, varlist = varlist, envir = envir, maxiter = maxiter,
+      silent = silent, verbose = verbose
+    ))
+  }
   # split samples in two parts
   nr <- nrow(samples[[1]])
   samples4fit_index <- seq_len(nr) %in% seq_len(round(nr / 2))
@@ -561,6 +579,15 @@ bridge_sampler.matrix <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
+  if (.jags_requested(log_posterior, names(substitute(list(...))))) {
+    return(.jags_bridge_input(
+      samples, log_posterior, list(...), data = data, lb = lb, ub = ub,
+      rcppFile = rcppFile, param_types = if (!missing(param_types)) param_types,
+      packages = packages, repetitions = repetitions, method = method, cores = cores,
+      use_neff = use_neff, varlist = varlist, envir = envir, maxiter = maxiter,
+      silent = silent, verbose = verbose
+    ))
+  }
   # see Meng & Wong (1996), equation 4.1
 
   # Check simplex computation
@@ -759,82 +786,32 @@ bridge_sampler.rjags <- function(
   silent = FALSE,
   verbose = FALSE
 ) {
-  # convert to mcmc.list
-  samples <- coda::as.mcmc(samples)
-  cn <- coda::varnames(samples)
-  samples <- samples[, cn != "deviance", drop = FALSE]
+  automatic <- .jags_requested(log_posterior, names(substitute(list(...)))) ||
+    (is.null(log_posterior) && is.null(lb) && is.null(ub))
+  evaluate <- if (automatic) .jags_bridge_input else bridge_sampler
+  forward <- function(...) {
+    evaluate(..., repetitions = repetitions, method = method, cores = cores,
+             use_neff = use_neff, packages = packages, varlist = varlist,
+             envir = envir, maxiter = maxiter, silent = silent, verbose = verbose)
+  }
+  if (automatic) {
+    return(forward(samples, log_posterior, list(...), data = data, lb = lb,
+                   ub = ub, rcppFile = rcppFile))
+  }
 
-  # run bridge sampling
-  out <- bridge_sampler(
-    samples = samples,
-    log_posterior = log_posterior,
-    ...,
-    data = data,
-    lb = lb,
-    ub = ub,
-    repetitions = repetitions,
-    method = method,
-    cores = cores,
-    use_neff = use_neff,
-    packages = packages,
-    varlist = varlist,
-    envir = envir,
-    rcppFile = rcppFile,
-    maxiter = maxiter,
-    silent = silent,
-    verbose = verbose
-  )
-
-  return(out)
+  if (inherits(samples, "runjags")) {
+    draws <- coda::as.mcmc.list(samples)
+  } else {
+    draws <- coda::as.mcmc(samples)
+    draws <- draws[, coda::varnames(draws) != "deviance", drop = FALSE]
+  }
+  forward(samples = draws, log_posterior = log_posterior, ..., data = data,
+          lb = lb, ub = ub, rcppFile = rcppFile)
 }
 
 #' @rdname bridge_sampler
 #' @export
-bridge_sampler.runjags <- function(
-  samples = NULL,
-  log_posterior = NULL,
-  ...,
-  data = NULL,
-  lb = NULL,
-  ub = NULL,
-  repetitions = 1,
-  method = "normal",
-  cores = 1,
-  use_neff = TRUE,
-  packages = NULL,
-  varlist = NULL,
-  envir = .GlobalEnv,
-  rcppFile = NULL,
-  maxiter = 1000,
-  silent = FALSE,
-  verbose = FALSE
-) {
-  # convert to mcmc.list
-  samples <- coda::as.mcmc.list(samples)
-
-  # run bridge sampling
-  out <- bridge_sampler(
-    samples = samples,
-    log_posterior = log_posterior,
-    ...,
-    data = data,
-    lb = lb,
-    ub = ub,
-    repetitions = repetitions,
-    method = method,
-    cores = cores,
-    use_neff = use_neff,
-    packages = packages,
-    varlist = varlist,
-    envir = envir,
-    rcppFile = rcppFile,
-    maxiter = maxiter,
-    silent = silent,
-    verbose = verbose
-  )
-
-  return(out)
-}
+bridge_sampler.runjags <- bridge_sampler.rjags
 
 #' @rdname bridge_sampler
 #' @export
