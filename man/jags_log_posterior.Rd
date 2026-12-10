@@ -29,10 +29,12 @@ proper conditional distributions. The original chains can continue sampling.
 \details{
 The optional backend uses JAGS 5 and rjags 5-5 or later. Unless
 the package distributor includes a matching prebuilt adapter, the first
-call in each R session compiles it with the local R C++ toolchain. The density
-is with respect to the model's native measure. User-specified adjustments for
-likelihood tricks, weights or changes of coordinates are the caller's
-responsibility. Marginal likelihoods require proper, fully normalized factors.
+call in each R session compiles it with the local R C++ toolchain. The
+returned density uses the model's native measure and includes its likelihood
+weights. Include the appropriate Jacobian if you change coordinates when
+using this function directly. Absolute marginal likelihoods require proper priors and all
+likelihood normalizing constants. For models using the zeros or ones trick,
+see the section on compiled JAGS models in \code{\link{bridge_sampler}}.
 }
 \seealso{
 \link{bridge_sampler}

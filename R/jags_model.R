@@ -90,10 +90,12 @@
 #' \code{"modules"} attribute lists the modules requested on reconstruction.
 #' @details The optional backend uses JAGS 5 and rjags 5-5 or later. Unless
 #' the package distributor includes a matching prebuilt adapter, the first
-#' call in each R session compiles it with the local R C++ toolchain. The density
-#' is with respect to the model's native measure. User-specified adjustments for
-#' likelihood tricks, weights or changes of coordinates are the caller's
-#' responsibility. Marginal likelihoods require proper, fully normalized factors.
+#' call in each R session compiles it with the local R C++ toolchain. The
+#' returned density uses the model's native measure and includes its likelihood
+#' weights. Include the appropriate Jacobian if you change coordinates when
+#' using this function directly. Absolute marginal likelihoods require proper priors and all
+#' likelihood normalizing constants. For models using the zeros or ones trick,
+#' see the section on compiled JAGS models in \code{\link{bridge_sampler}}.
 #' @seealso \link{bridge_sampler}
 #' @export
 jags_log_posterior <- function(model) {
@@ -171,11 +173,19 @@ jags_log_posterior <- function(model) {
 #' More general expressions with a known fixed face can use a custom transform.
 #' For full-rank variables with parent-dependent bounds, proposals on the
 #' original scale are checked at the proposed parents. Unsupported geometry
-#' requires an explicit mapping or an equivalent evaluator model. The adapter
-#' cannot infer corrections for arbitrary constants in a likelihood trick or
-#' certify the normalization of a user-defined JAGS distribution. A valid
+#' requires an explicit mapping or an equivalent evaluator model. A valid
 #' transformed proposal that cannot be represented on the natural scale
 #' raises an error. Reparameterize the model or supply a suitable transform.
+#'
+#' \strong{Likelihood normalization.} Automatic bridge sampling evaluates
+#' the JAGS model as written. Recovering the intended marginal likelihood
+#' from zeros- or ones-trick encodings with arbitrary constants is unsupported.
+#' For example, observing zero under \code{dpois(C - loglik[i])} contributes
+#' \code{loglik[i] - C}. For \code{n} such observations, the reported log
+#' marginal likelihood is shifted by \code{-n * C}, even though the posterior
+#' draws have the intended distribution. Use fully normalized priors and
+#' likelihoods, including in custom JAGS distributions. If the required
+#' constants are known, the manual \code{log_posterior} interface can include them.
 #'
 #' Fits from R2jags and runjags can supply both the model and draws. For a
 #' runjags fit produced in another process, its saved model and data can be
