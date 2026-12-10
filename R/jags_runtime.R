@@ -46,13 +46,20 @@
 }
 
 .jags_abi <- function(source, flags) {
-  # Windows rjags resolves its DLL under the runtime installation root. On
-  # Unix an SDK can carry an absolute library path (see rjags::load.pkg.module).
+  # Distinct Windows JAGS builds can share a version number and expose
+  # incompatible C++ objects. Match the runtime binary independent of where
+  # the user installed it. Unix SDKs can also encode an absolute library path.
+  runtime <- NULL
+  if (.Platform$OS.type == "windows") {
+    binary <- file.path(flags$JAGS_ROOT, .Platform$r_arch, "bin", "libjags-5.dll")
+    runtime <- unname(tools::md5sum(binary))
+    if (is.na(runtime)) .jags_stop("Cannot identify the JAGS runtime at ", binary, ".")
+  }
   list(platform = R.version$platform,
        R = paste(R.version$major, sub("\\..*$", "", R.version$minor), sep = "."),
        jags = as.character(flags$JAGS_VERSION), rjags = as.character(flags$RJAGS_VERSION),
        cxx = flags$CXXFLAGS, root = if (.Platform$OS.type == "unix") flags$JAGS_ROOT,
-       source = unname(tools::md5sum(source)))
+       runtime = runtime, source = unname(tools::md5sum(source)))
 }
 
 .jags_dll <- function(path = NULL) {
