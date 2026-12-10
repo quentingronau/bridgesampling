@@ -1,4 +1,4 @@
-# Development version
+# bridgesampling 1.3-0 (development version)
 
 * Added bridge sampling from compiled JAGS 5 models and a reusable JAGS log-density evaluator.
 

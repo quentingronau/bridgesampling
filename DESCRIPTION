@@ -1,7 +1,7 @@
 Package: bridgesampling
 Type: Package
 Title: Bridge Sampling for Marginal Likelihoods and Bayes Factors
-Version: 1.2-1
+Version: 1.3-0
 Authors@R: c(person(given="Quentin F.", family="Gronau", role=c("aut", "cre"),
              email="Quentin.F.Gronau@gmail.com",
              comment=c(ORCID="0000-0001-5510-6943")),
@@ -16,7 +16,9 @@ Authors@R: c(person(given="Quentin F.", family="Gronau", role=c("aut", "cre"),
              person("Kees", "Mulder", role = c("ctb")),
              person("Perry", "de Valpine", role = c("ctb")),
              person(given="Aki", family="Vehtari", role = c("ctb")),
-             person(given="Giorgio", family="Micaletto", role = c("ctb"))
+             person(given="Giorgio", family="Micaletto", role = c("ctb")),
+             person(given="František", family="Bartoš", role="ctb",
+             comment=c(ORCID="0000-0002-0018-5573"))
              )
 Depends:
     R (>= 3.0.0)

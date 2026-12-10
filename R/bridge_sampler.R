@@ -165,6 +165,7 @@
 #'  by Jiaqing Guo, Jonah Gabry, and Ben Goodrich. Ben Goodrich added the
 #'  \code{stanreg} method. Kees Mulder added methods for simplex and circular
 #'  variables. Giorgio Micaletto and Aki Vehtari added the \code{CmdStanMCMC} method (for \code{cmdstanr}) and calculation of the Monte Carlo Standard Error (MCSE).
+#'  \enc{František Bartoš}{Frantisek Bartos} contributed the compiled JAGS interface.
 #'@references
 #'  Gronau, Q. F., Singmann, H., & Wagenmakers, E.-J. (2020). bridgesampling: An
 #'  R Package for Estimating Normalizing Constants. \emph{Journal of Statistical
