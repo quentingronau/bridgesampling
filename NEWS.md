@@ -1,3 +1,7 @@
+# Development version
+
+* Added bridge sampling from compiled JAGS 5 models and a reusable JAGS log-density evaluator.
+
 # bridgesampling 1.2-1 (2025-11-18)
 
 * Added CmdStanR method and corresponding tests (thanks to @GiorgioMB and @avehtari #44).

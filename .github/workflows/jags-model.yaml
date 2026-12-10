@@ -1,0 +1,50 @@
+name: JAGS model bridge
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          dependencies: NA
+          extra-packages: any::testthat
+
+      - name: Build JAGS 5.0.2
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran libltdl-dev liblapack-dev libblas-dev
+          curl -fsSL --retry 3 -o JAGS-5.0.2.tar.gz https://downloads.sourceforge.net/project/mcmc-jags/JAGS/5.x/Source/JAGS-5.0.2.tar.gz
+          echo "80143e23fc6feca01d4cce440fd8f6aa865a03333ed36baf9e0ce30a8f9e3aea  JAGS-5.0.2.tar.gz" | sha256sum --check
+          tar -xzf JAGS-5.0.2.tar.gz
+          cd JAGS-5.0.2
+          ./configure --prefix=/usr/local --libdir=/usr/local/lib
+          make -j2
+          sudo make install
+          sudo ldconfig
+          echo "PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Install rjags from source against the compiled JAGS
+        shell: Rscript {0}
+        run: |
+          install.packages("rjags", repos = "https://cloud.r-project.org", type = "source")
+          stopifnot(packageVersion("rjags") >= "5-5", rjags::jags.version() == "5.0.2")
+          install.packages(c("R2jags", "runjags"), repos = "https://cloud.r-project.org", type = "source")
+          stopifnot(requireNamespace("R2jags", quietly = TRUE), requireNamespace("runjags", quietly = TRUE))
+
+      - name: Check JAGS bridge with the installed package
+        run: |
+          R CMD INSTALL .
+          Rscript -e 'library(bridgesampling); testthat::test_file("tests/testthat/test-jags-model.R", stop_on_failure = TRUE)'

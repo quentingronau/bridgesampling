@@ -1,0 +1,217 @@
+context("Bridge sampling from a compiled JAGS model")
+
+jags_test_requirements <- function() {
+  skip_if_not_installed("rjags", minimum_version = "5-5")
+  skip_if(rjags::jags.version() < "5.0.0", "Requires JAGS 5")
+  skip_if(!nzchar(Sys.which("make")) ||
+            !any(nzchar(Sys.which(c("c++", "g++", "clang++")))),
+          "The optional JAGS adapter needs a C++ build toolchain")
+}
+
+jags_test_model <- function(code, data, chains = 1L) {
+  jags_test_requirements()
+  input <- textConnection(code)
+  on.exit(close(input))
+  inits <- lapply(seq_len(chains), function(i) {
+    list(.RNG.name = "base::Mersenne-Twister", .RNG.seed = 710L + i)
+  })
+  rjags::jags.model(input, data = data, inits = inits, n.chains = chains,
+                    n.adapt = 0L, quiet = TRUE)
+}
+
+test_that("JAGS scores all factors and restores the fitted chains", {
+  model <- jags_test_model("model {
+    mu ~ dnorm(0, 0.25)
+    b ~ dnorm(mu, 1) T(0,)
+    eta <- mu + log(b)
+    y ~ dnorm(eta, 4)
+    calibration ~ dnorm(1, 2)
+    replicate ~ dnorm(mu, 1)
+  }", list(y = 0.4, calibration = 0.1), chains = 2L)
+  model$sync()
+  initial <- model$state(internal = TRUE)
+  iteration <- model$iter()
+  score <- jags_log_posterior(model)
+  expect_false(is.null(attr(score, "nodes")))
+  point <- c(b = 0.8, mu = -0.5)
+  reference <- dnorm(-0.5, 0, 2, log = TRUE) +
+    dnorm(0.8, -0.5, 1, log = TRUE) - pnorm(-0.5, log.p = TRUE) +
+    dnorm(0.4, -0.5 + log(0.8), 0.5, log = TRUE) +
+    dnorm(0.1, 1, 1 / sqrt(2), log = TRUE)
+  expect_equal(score(point), reference, tolerance = 1e-12)
+  expect_equal(score(c(mu = -1, b = -0.2)), -Inf)
+  expect_equal(score(rev(point)), reference, tolerance = 1e-12)
+  expect_error(score(point["mu"]))
+  expect_error(score(c(mu = -0.5, mu = 0.8)))
+  model$sync()
+  expect_identical(model$state(internal = TRUE), initial)
+  expect_identical(model$iter(), iteration)
+})
+
+test_that("a mixed array of observed and missing stochastic nodes keeps its observed cell", {
+  model <- jags_test_model("model {
+    for (i in 1:2) { x[i] ~ dnorm(0, 1) }
+    y ~ dnorm(x[1] + x[2], 1)
+  }", list(x = c(NA_real_, 0.4), y = -0.1))
+  score <- jags_log_posterior(model)
+  expect_equal(score(c("x[1]" = 0.7)),
+               dnorm(0.7, log = TRUE) + dnorm(0.4, log = TRUE) +
+                 dnorm(-0.1, 1.1, 1, log = TRUE),
+               tolerance = 1e-12)
+  expect_error(score(c("x[1]" = 0.7, "x[2]" = 0.2)))
+})
+
+test_that("a serialized evaluator preserves generated data", {
+  rjags_model <- jags_test_model("data { offset ~ dnorm(0, 1) }
+    model { mu ~ dnorm(0, 1); y ~ dnorm(mu + offset, 1) }", list(y = 0.3))
+  offset <- rjags_model$data()$offset
+  expect_length(offset, 1L)
+  reference <- dnorm(0.7, log = TRUE) + dnorm(0.3, 0.7 + offset, 1, log = TRUE)
+  score <- jags_log_posterior(rjags_model)
+  saved <- unserialize(serialize(score, NULL))
+  expect_equal(score(c(mu = 0.7)), reference, tolerance = 1e-12)
+  expect_equal(saved(c(mu = 0.7)), reference, tolerance = 1e-12)
+})
+
+test_that("a monitored direct alias can supply a stochastic coordinate", {
+  model <- jags_test_model("model {
+    mu ~ dnorm(0, 1); mirror <- mu; y ~ dnorm(mirror, 1)
+  }", list(y = 0.3))
+  draws <- as.matrix(rjags::coda.samples(model, c("mu", "mirror"), n.iter = 500L))
+  exact <- dnorm(0.3, 0, sqrt(2), log = TRUE)
+  set.seed(119)
+  both <- bridge_sampler(model, draws, silent = TRUE)
+  set.seed(119)
+  alias <- bridge_sampler(model, draws[, "mirror", drop = FALSE], silent = TRUE)
+  expect_equal(both$logml, alias$logml)
+  expect_lt(abs(alias$logml - exact), 0.04)
+
+  draws[1, "mirror"] <- draws[1, "mirror"] + 1
+  expect_error(bridge_sampler(model, draws, silent = TRUE))
+  duplicate <- cbind(mu = draws[, "mu"], mu = draws[, "mu"])
+  expect_error(bridge_sampler(model, duplicate, silent = TRUE))
+})
+
+test_that("bridge workers evaluate the same target as the calling process", {
+  model <- jags_test_model("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }", list(y = 0.5))
+  draws <- rjags::coda.samples(model, "mu", n.iter = 400L)
+  set.seed(107)
+  serial <- bridge_sampler(model, draws, cores = 1L, silent = TRUE)
+  set.seed(107)
+  parallel <- bridge_sampler(model, draws, cores = 2L, silent = TRUE)
+  expect_equal(parallel$logml, serial$logml, tolerance = 1e-10)
+})
+
+test_that("R2jags fits supply their model and monitored draws", {
+  jags_test_requirements()
+  skip_if_not_installed("R2jags")
+  con <- textConnection("model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }")
+  on.exit(close(con))
+  set.seed(118)
+  fit <- R2jags::jags(data = list(y = 0.3), parameters.to.save = "mu",
+                      model.file = con, n.chains = 2L, n.iter = 500L,
+                      n.burnin = 100L, n.thin = 1L, DIC = FALSE,
+                      progress.bar = "none", quiet = TRUE)
+  estimate <- bridge_sampler(fit, silent = TRUE)
+  expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+})
+
+test_that("runjags fits supply their model and monitored draws", {
+  jags_test_requirements()
+  skip_if_not_installed("runjags")
+  set.seed(119)
+  model <- "model { mu ~ dnorm(0, 1); y ~ dnorm(mu, 1) }"
+  inits <- lapply(1:2, function(i) {
+    list(.RNG.name = "base::Mersenne-Twister", .RNG.seed = 730L + i)
+  })
+  fit <- runjags::run.jags(model, data = list(y = 0.3), method = "rjags",
+                           monitor = "mu", n.chains = 2L, inits = inits,
+                           adapt = 100L, burnin = 100L, sample = 400L,
+                           summarise = FALSE, silent.jags = TRUE)
+  estimate <- bridge_sampler(fit, silent = TRUE)
+  expect_lt(abs(estimate$logml - dnorm(0.3, 0, sqrt(2), log = TRUE)), 0.04)
+})
+
+test_that("a collapsed density uses the retained coordinates of multiple chains", {
+  observed <- list(y = 0.5)
+  fitted <- jags_test_model("model {
+    mu ~ dnorm(0, 1); u ~ dnorm(mu, 1); y ~ dnorm(u, 1)
+  }", observed, chains = 2L)
+  collapsed <- jags_test_model("model {
+    mu ~ dnorm(0, 1); y ~ dnorm(mu, 0.5)
+  }", observed)
+  draws <- rjags::coda.samples(fitted, "mu", n.iter = 1500L)
+  expect_error(bridge_sampler(fitted, draws, silent = TRUE), "u")
+  set.seed(120)
+  estimate <- bridge_sampler(fitted, draws, bridge_model = collapsed, silent = TRUE)
+  exact <- dnorm(observed$y, 0, sqrt(3), log = TRUE)
+  # Here the collapsed posterior is Gaussian, precisely the proposal family.
+  expect_lt(abs(estimate$logml - exact), 0.03)
+
+  transform <- list(
+    forward = function(x) cbind(doubled = 2 * x[, "mu"]),
+    inverse = function(z) c(mu = unname(z[1]) / 2),
+    log_jacobian = function(z) -log(2)
+  )
+  set.seed(120)
+  transformed <- bridge_sampler(fitted, draws, bridge_model = collapsed,
+                                transform = transform, silent = TRUE)
+  expect_lt(abs(transformed$logml - exact), 0.03)
+})
+
+test_that("two Dirichlet nodes are transformed as separate simplexes", {
+  alpha <- rbind(c(2, 4, 3), c(5, 2, 3))
+  observed <- c(2L, 1L)
+  model <- jags_test_model("model {
+    for (j in 1:2) {
+      p[j, 1:3] ~ ddirch(a[j, 1:3])
+      y[j] ~ dcat(p[j, 1:3])
+    }
+  }", list(a = alpha, y = observed))
+  draws <- rjags::coda.samples(model, "p", n.iter = 2500L)
+  set.seed(121)
+  estimate <- bridge_sampler(model, draws, silent = TRUE)
+  exact <- sum(log(alpha[cbind(1:2, observed)] / rowSums(alpha)))
+  expect_lt(abs(estimate$logml - exact), 0.06)
+})
+
+test_that("the Wishart bridge uses independent matrix coordinates", {
+  y <- c(0.35, -0.75)
+  df <- 6L
+  model <- jags_test_model("model {
+    W[1:2,1:2] ~ dwish(I[,], nu)
+    y[1:2] ~ dmnorm(m[], W[,])
+  }", list(I = diag(2), nu = df, m = numeric(2), y = y))
+  draws <- rjags::coda.samples(model, "W", n.iter = 2500L)
+  set.seed(122)
+  estimate <- bridge_sampler(model, draws, silent = TRUE)
+  # Integrating the Wishart precision gives a bivariate Student density.
+  exact <- -log(pi) + lgamma((df + 1) / 2) - lgamma((df - 1) / 2) -
+    (df + 1) / 2 * log1p(sum(y^2))
+  expect_lt(abs(estimate$logml - exact), 0.06)
+})
+
+test_that("finite discrete coordinates are summed with their prior masses", {
+  dat <- list(q = 0.31, y = 0.6)
+  model <- jags_test_model("model {
+    z ~ dbern(q); mu ~ dnorm(0, 1); y ~ dnorm(mu + 2*z, 1)
+  }", dat)
+  draws <- rjags::coda.samples(model, "mu", n.iter = 2000L)
+  set.seed(123)
+  estimate <- bridge_sampler(model, draws, discrete = list(z = 0:1), silent = TRUE)
+  exact <- log((1 - dat$q) * dnorm(dat$y, 0, sqrt(2)) +
+               dat$q * dnorm(dat$y, 2, sqrt(2)))
+  expect_lt(abs(estimate$logml - exact), 0.04)
+
+  discrete_model <- jags_test_model("model { z ~ dbern(q); y ~ dnorm(2*z, 1) }", dat)
+  indicators <- rjags::coda.samples(discrete_model, "z", n.iter = 20L)
+  result <- bridge_sampler(discrete_model, indicators, silent = TRUE)
+  expected <- log((1 - dat$q) * dnorm(dat$y) + dat$q * dnorm(dat$y, 2))
+  expect_s3_class(result, "bridge")
+  expect_equal(result$logml, expected, tolerance = 1e-12)
+  expect_equal(as.numeric(logml(result)), expected, tolerance = 1e-12)
+  expect_error(bridge_sampler(discrete_model, indicators, max_states = 1L,
+                              silent = TRUE))
+  expect_error(bridge_sampler(discrete_model, indicators, discrete = list(z = 0L),
+                              silent = TRUE))
+})
