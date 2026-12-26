@@ -73,7 +73,13 @@ error_measures.bridge <- function(bridge_object, ...) {
   cv <- sqrt(re2)
 
   # convert to percentage error
-  percentage <- scales::percent(cv)
+  percentage <- if (is.na(cv)) {
+    NA_character_
+  } else if (is.infinite(cv)) {
+    as.character(cv)
+  } else {
+    paste0(format(signif(cv * 100, 3), scientific = FALSE, trim = TRUE), "%")
+  }
   return(list(re2 = re2, cv = cv, percentage = percentage))
 }
 

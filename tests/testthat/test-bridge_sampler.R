@@ -279,5 +279,63 @@ test_that("bridge sampler functions for non-standard parameter spaces", {
 
 })
 
+test_that("package does not depend on scales or stringr and formats percentage", {
+  imports <- utils::packageDescription("bridgesampling", fields = "Imports")
+  imported_pkgs <- trimws(strsplit(imports, ",")[[1]])
+  expect_false("scales" %in% imported_pkgs)
+  expect_false("stringr" %in% imported_pkgs)
+  expect_false(any(
+    c("scales", "stringr") %in% names(getNamespaceImports("bridgesampling"))
+  ))
+
+  set.seed(1)
+  x <- mvtnorm::rmvnorm(500, mean = rep(0, 2), sigma = diag(2))
+  colnames(x) <- c("x1", "x2")
+  b <- bridge_sampler(
+    samples = x,
+    log_posterior = function(s, data) -0.5 * sum(s^2),
+    data = NULL,
+    lb = c(x1 = -Inf, x2 = -Inf),
+    ub = c(x1 = Inf, x2 = Inf),
+    method = "normal",
+    silent = TRUE
+  )
+  err <- error_measures(b)
+  expect_gt(err$cv, 0)
+  expect_match(err$percentage, "^[0-9]+(\\.[0-9]+)?%$")
+  parsed_cv <- as.numeric(sub("%$", "", err$percentage)) / 100
+  expect_equal(parsed_cv / err$cv, 1, tolerance = 0.006)
+
+  b_na <- structure(
+    list(
+      method = "normal",
+      logml = 0,
+      q11 = rep(0, 5),
+      q12 = rep(0, 5),
+      q21 = rep(-Inf, 5),
+      q22 = rep(0, 5)
+    ),
+    class = "bridge"
+  )
+  err_na <- error_measures(b_na)
+  expect_true(is.nan(err_na$cv))
+  expect_identical(err_na$percentage, NA_character_)
+
+  b_inf <- structure(
+    list(
+      method = "normal",
+      logml = 0,
+      q11 = rep(0, 5),
+      q12 = rep(0, 5),
+      q21 = c(rep(-2000, 9), log(1.53e-161 * 10 / 15)),
+      q22 = rep(0, 10)
+    ),
+    class = "bridge"
+  )
+  err_inf <- error_measures(b_inf)
+  expect_identical(err_inf$cv, Inf)
+  expect_identical(err_inf$percentage, "Inf")
+})
+
 
 

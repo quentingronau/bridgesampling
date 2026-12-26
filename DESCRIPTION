@@ -24,10 +24,8 @@ Imports:
     mvtnorm,
     Matrix,
     Brobdingnag,
-    stringr,
     coda,
     parallel,
-    scales,
     utils,
     methods
 Suggests:

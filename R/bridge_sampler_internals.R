@@ -118,7 +118,7 @@
   ### transform transformed samples back to original scales
 
   theta <- theta_t
-  colnames(theta) <- stringr::str_sub(colnames(theta), 7)
+  colnames(theta) <- substring(colnames(theta), 7)
   cn <- colnames(theta)
   names(theta_types) <- cn
 
@@ -184,7 +184,7 @@
   ### compute log of Jacobian
 
   logJ <- matrix(nrow = nrow(theta_t), ncol = ncol(theta_t))
-  cn <- stringr::str_sub(colnames(theta_t), 7)
+  cn <- substring(colnames(theta_t), 7)
 
   # Separate the computations for the simplex
   is_simplex_theta <- transTypes == "simplex"
